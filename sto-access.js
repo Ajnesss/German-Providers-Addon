@@ -66,6 +66,8 @@ function onActive(url) {
     u.protocol = a.protocol; u.host = a.host;
     return u.href;
 }
+// a play address that names its episode: /r?t=<token> (or the older /redirect/<id>)
+const hasToken = url => { try { const u = new URL(url); return /^\/r\/?$/.test(u.pathname) ? /[?&]t=[^&]{8,}/.test(u.search) : true; } catch (e) { return false; } };
 const keyOf = url => { const u = new URL(url); return domainHosts.includes(u.host) ? u.pathname + u.search : url; };   // same entry on every address
 function domainOk(url) { const i = domainHosts.indexOf(new URL(url).host); if (i >= 0) { dom.info[i].lastOk = Date.now(); if (i === dom.active) { dom.fails = 0; } } }
 // the address in use failed to answer (no connection, timeout, server error): after 2 such failures within
@@ -284,6 +286,13 @@ async function stoFetch(url, opts = {}) {
     const method = String(opts.method || 'GET').toUpperCase();
     const probing = !!opts._stoProbe;
 
+    if (kind === 'play' && !probing && !hasToken(url)) {
+        // s.to's hoster buttons carry the episode in "?t=..."; a bare /r names no episode and s.to answers it with some
+        // other video. Found 27 Nov 2026: such an answer had been remembered and was handed out for every episode.
+        st.served.skipped++;
+        d.trace({ url, route: 'skip', status: 200, ms: 0, snippet: 'play address without its episode token: not asked' });
+        return skipped(url);
+    }
     if (kind === 'play' && !probing) {
         // 1. this link was answered before: go straight to the hoster page
         const known = links.get(keyOf(url));
@@ -360,7 +369,7 @@ async function send(url, opts, kind) {
 
     if (kind === 'play') {
         const target = loc && new URL(loc, url).href;
-        if (target && !isStoHost(new URL(target).host)) {
+        if (target && !isStoHost(new URL(target).host) && hasToken(url)) {
             links.set(keyOf(url), { loc: target, at: Date.now(), until: Date.now() + LINK_MS });
             if (links.size > 20000) links.delete(links.keys().next().value);
             markOk();
@@ -395,7 +404,12 @@ function save() {
 function load() {
     try {
         const s = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
-        for (const [k, v] of s.links || []) if (v.until > Date.now()) links.set(/^https?:/.test(k) ? keyOf(k) : k, v);   // older saves used full addresses
+        for (const [k, v] of s.links || []) {
+            if (!(v.until > Date.now())) continue;
+            const key = /^https?:/.test(k) ? keyOf(k) : k;   // older saves used full addresses
+            if (!hasToken('https://serienstream.to' + key.replace(/^https?:\/\/[^/]+/, ''))) continue;   // a bare /r answer is no episode's link
+            links.set(key, v);
+        }
         for (const e of s.events || []) events.push(e);
         for (const [k, v] of s.lastGood || []) if (Date.now() - v.at < LAST_GOOD_MS) lastGood.set(k, v);
     } catch (e) {}

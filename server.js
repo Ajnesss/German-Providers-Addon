@@ -19,7 +19,7 @@ const fs = require('fs');
 const path = require('path');
 
 // ---------- settings (environment variables) ----------
-const VERSION = '1.25.0';
+const VERSION = '1.25.1';
 const PORT = Number(process.env.PORT) || 7000;
 let TMDB_API_KEY = (process.env.TMDB_API_KEY || '').trim();
 // a copy on another server (e.g. Oracle) can get the key from the main one (Render) with the relay password
@@ -99,6 +99,13 @@ function loadPlugin(file) {
     if (process.env.HUHU_V2 !== '0' && code.includes('mediaurl-source.json') && /^function sources\(/m.test(code))
         code += require('./huhu-v2.js').PATCH;
     // AniWorld films: stricter matching (no film of another series because of a generic word)
+    // AniWorld/SerienStream: a special (season 0) is looked up by its title in the site's own specials list
+    if (process.env.NUMBERING_WALK !== '0') {
+        code = code.replace('if (series) path = `${series.link}/staffel-${season}/episode-${episode}`;',
+            'if (series) path = season === 0 && globalThis.__gpaSpecial ? (yield globalThis.__gpaSpecial(BASE, series.link, getText)) : `${series.link}/staffel-${season}/episode-${episode}`;');
+        code = code.replace('let page = yield episodePage(`${series.link}/staffel-${season}/episode-${episode}`);',
+            'const __gpaPath = season === 0 && globalThis.__gpaSpecial ? (yield globalThis.__gpaSpecial(BASE, series.link, getText)) : `${series.link}/staffel-${season}/episode-${episode}`;\n      if (!__gpaPath) return [];\n      let page = yield episodePage(__gpaPath);');
+    }
     // AniWorld/SerienStream: walking on through the site's seasons also checks whether the site splits its seasons
     // like IMDb (then IMDb's season/episode is used directly)
     if (process.env.NUMBERING_WALK !== '0' && /^function splitSeasonPath\(/m.test(code))
@@ -204,6 +211,7 @@ function withLimit(promise, ms, what) {
 const PAUSE_AFTER = 3, PAUSE_MS = 60 * 60000;
 const numberingStore = new (require('async_hooks').AsyncLocalStorage)();
 globalThis.__gpaNumbering = numberingStore;
+require('./numbering-walk.js').installSpecialFinder((a, b, show) => sameSpecialTitle(a, b, show));
 function runProvider(p, tmdbId, type, season, episode, hint) {
     if (p.pausedUntil > Date.now()) return Promise.resolve([]);
     const call = () => p.mod.getStreams(tmdbId, type, season, episode);
@@ -337,9 +345,46 @@ async function animeNumbering(imdbId, tmdbId, season, episode) {
     return { absolute, tmdbSeason, tmdbEpisode, imdbCounts: [...imdbCounts.entries()].sort((a, b) => a[0] - b[0]).map(x => x[1]) };
 }
 // what each site is asked for: pid -> [season, episode], or null = don't ask this site for this request
+// Specials (season 0) are numbered differently everywhere: IMDb's S0E15 of Attack on Titan is the OVA "No Regrets (1)",
+// AniWorld lists it as its 7th film, TMDB has its own order, and season 0 used to slide into season 1 on the sites.
+// So a special is found by its title (IMDb's episode name), never by its number: AniWorld/SerienStream look it up in
+// their own specials list (numbering-walk.js), the other sites get TMDB's number of the special with the same title,
+// and a site where no special of that title exists is not asked.
+const titleWords = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\[[^\]]*\]/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ').split(' ').filter(w => w && !['the', 'a', 'an', 'of', 'part', 'teil', 'and', 'der', 'die', 'das', 'ova', 'oav', 'movie', 'film', 'special'].includes(w));
+// every word of the special's title must be in the candidate (the show's own name and one-letter words may be missing:
+// "Attack on Titan Part I: Crimson Bow and Arrow" = "Feuerroter Pfeil und Bogen - Crimson Bow and Arrow"), and its
+// part number if it has one ("No Regrets (1)" is not "No Regrets (2)")
+function sameSpecialTitle(wanted, candidate, show) {
+    const skip = new Set(titleWords(show));
+    const w = titleWords(wanted).filter(x => x.length > 1 || /^\d$/.test(x)), c = new Set(titleWords(candidate));
+    const words = w.filter(x => !/^\d+$/.test(x) && !skip.has(x)), nums = w.filter(x => /^\d+$/.test(x));
+    if (!words.length) return false;
+    return words.every(x => c.has(x)) && nums.every(x => c.has(x) || c.has(String(Number(x))));
+}
+async function specialPlan(imdb, tmdbId, episode) {
+    const meta = (await cachedJson(`https://v3-cinemeta.strem.io/meta/series/${imdb}.json`, 12 * 3600 * 1000)).meta || {};
+    const v = (meta.videos || []).find(x => Number(x.season) === 0 && Number(x.episode) === Number(episode));
+    const title = v && (v.name || v.title);
+    if (!title || /^episode \d+$/i.test(title)) return { remap: { unsure: `special S0E${episode} has no title to find it by` }, for: () => null };
+    let tmdbEp = null;
+    try {
+        const s0 = await cachedJson(`https://api.themoviedb.org/3/tv/${tmdbId}/season/0?api_key=${TMDB_API_KEY}&language=en-US`, 12 * 3600 * 1000);
+        const hits = (s0.episodes || []).filter(x => sameSpecialTitle(title, x.name, meta.name));
+        if (hits.length === 1) tmdbEp = hits[0].episode_number;
+    } catch (e) {}
+    const hint = { special: true, titles: [title], show: meta.name || '' };
+    return { remap: { special: title, tmdbSeason: tmdbEp ? 0 : null, tmdbEpisode: tmdbEp },
+        for: pid => ABSOLUTE_SITES.includes(pid) ? [0, episode, hint] : tmdbEp ? [0, tmdbEp] : null };
+}
+
 async function numberingPlan(id, pType, tmdbId, season, episode) {
     const imdb = String(id).split(':')[0];
     if (pType !== 'tv' || !/^tt\d+$/.test(imdb)) return { remap: null, for: () => [season, episode] };
+    if (season === 0 && episode) {
+        try { return await specialPlan(imdb, tmdbId, episode); }
+        catch (e) { return { remap: { unsure: `special lookup failed (${e.message})` }, for: () => null }; }
+    }
     let remap;
     try { remap = await animeNumbering(imdb, tmdbId, season, episode); }
     catch (e) { remap = season > 1 ? { unsure: `numbering lookup failed (${e.message})` } : null; }
@@ -350,6 +395,7 @@ async function numberingPlan(id, pType, tmdbId, season, episode) {
     const hint = { season, episode, imdbCounts: remap.imdbCounts };
     return { remap, for: pid => ABSOLUTE_SITES.includes(pid) ? [1, remap.absolute, hint] : [remap.tmdbSeason, remap.tmdbEpisode] };
 }
+const inspectTimes = [];
 const unsureLookups = new Set();   // "type:id" answered without asking the sites: keep that answer only briefly
 
 async function showMeta(pType, tmdbId) {
@@ -508,6 +554,7 @@ async function lookup(type, id) {
     const plan = await numberingPlan(id, pType, tmdbId, season, episode);
     const remap = plan.remap;
     if (remap && remap.unsure) { log(`  anime numbering unsure: ${remap.unsure}; no site asked for this episode`); unsureLookups.add(`${type}:${id}`); }
+    else if (remap && remap.special) log(`  special S0E${episode} "${remap.special}": TMDB ${remap.tmdbEpisode ? 'S0E' + remap.tmdbEpisode : 'none'}, AniWorld/SerienStream by title`);
     else if (remap) log(`  anime numbering: IMDb S${season}E${episode} = episode ${remap.absolute} = TMDB S${remap.tmdbSeason}E${remap.tmdbEpisode}`);
     const active = allActive.filter(p => plan.for(p.id));
     const results = [];
@@ -1072,6 +1119,26 @@ const server = http.createServer(async (req, res) => {
 <p>Logged in: <b>${test.loggedIn ? 'yes' : 'no'}</b> · Check required: <b>${test.gate || '?'}</b> · German hoster link: <b>${test.hosterLink || 'none'}</b>${test.error ? ' · Error: ' + test.error : ''}</p>
 ${ok && enc ? `<p><b>Keep it after updates:</b> on GitHub choose <i>Add file → Create new file</i>, name it <code>sto-session.enc</code>, paste everything below and commit. It is encrypted so that only your Oracle server can read it.</p><textarea rows="6" readonly onclick="this.select()">${enc}</textarea>` : ''}
 ${ok && !enc ? '<p>Saved until the next server update (this machine could not create an encrypted copy).</p>' : ''}`);
+    }
+    // what s.to's episode page shows this server (logged in): its hoster buttons and the redirect gate, for checking
+    // s.to's changes without guessing. /sto/inspect?path=/serie/suits/staffel-1/episode-4 (at most 6 an hour)
+    if (url === '/sto/inspect') {
+        const q = new URL(req.url, 'http://x').searchParams;
+        const p = q.get('path') || '';
+        if (!/^\/serie\/[a-z0-9-]+\/staffel-\d+\/episode-\d+$/.test(p)) return send(res, 400, { error: 'path like /serie/<name>/staffel-1/episode-1' });
+        const now = Date.now(); inspectTimes.splice(0, inspectTimes.length, ...inspectTimes.filter(t => now - t < 3600e3));
+        if (inspectTimes.length >= 6) return send(res, 429, { error: 'at most 6 an hour' });
+        inspectTimes.push(now);
+        try {
+            const r = await net.smartFetch('https://serienstream.to' + p, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36' } });
+            const html = await r.text();
+            const attrs = tag => Object.fromEntries([...tag.matchAll(/\s(data-[\w-]+|class|id|href|type)="([^"]*)"/g)].map(m => [m[1], m[2].length > 60 ? m[2].slice(0, 60) + '…' : m[2]]));
+            const buttons = [...html.matchAll(/<button\b[^>]*data-[^>]*>/g)].map(m => attrs(m[0])).slice(0, 20);
+            const gate = (html.match(/<[^>]*id="episode-redirect-gate-root"[^>]*>/) || [])[0];
+            const forms = [...html.matchAll(/<(form|iframe)\b[^>]*>/g)].map(m => attrs(m[0])).slice(0, 10);
+            return send(res, 200, { status: r.status, loggedIn: /Abmelden|logout/i.test(html), length: html.length, gate: gate ? attrs(gate) : null, buttons, forms,
+                scripts: [...html.matchAll(/<script[^>]*src="([^"]+)"/g)].map(m => m[1]).filter(x => /serienstream|^\//.test(x)).slice(0, 15) });
+        } catch (e) { return send(res, 200, { error: e.message }); }
     }
     // backups of the addon's memory to your private GitHub repository (backup.js)
     // how long a looked-up answer is kept (for checking the WARP rule after a restart): /debug/cache?key=movie:tt0133093
