@@ -5,7 +5,9 @@
 #   - the addon's memory (s.to answers, availability record, notification state) is kept in the Docker volume
 #     "gpa_state", so it survives updates
 #   - the old version is stopped gently (it saves its memory first)
-#   - if the new version doesn't answer within 90 seconds, the previous version is started again
+#   - the regression tests run in the new image first (no network); a failing check keeps the running version
+#   - if the new version doesn't answer within 90 seconds, isn't healthy or finds no streams for well-known films,
+#     the previous version is started again
 #   - an update waits (up to 3 hours) while video is playing through the addon, so it never cuts off playback
 #   - watchdog: if the running addon stops answering for 3 checks in a row (about 6 minutes), it is restarted
 #     (Docker already restarts it after a crash; this also catches a hang)
@@ -29,6 +31,20 @@ run() {
     -e STATE_DIR=/state -v gpa_state:/state \
     --log-opt max-size=20m --log-opt max-file=3 \
     -p 127.0.0.1:8000:8000 "$1"
+}
+# after a start: the addon reports itself healthy and finds streams for well-known films (any one is enough; WARP may
+# still be starting). If not, the previous version goes back.
+canary() {
+  for i in $(seq 1 10); do
+    curl -fsS -m 10 http://127.0.0.1:8000/health 2>/dev/null | grep -q '"ok":true' && break
+    sleep 6
+  done
+  for id in tt0133093 tt0816692 tt1375666; do
+    n=$(curl -fsS -m 60 "http://127.0.0.1:8000/stream/movie/$id.json" 2>/dev/null | grep -o '"url"' | wc -l)
+    [ "${n:-0}" -gt 0 ] && return 0
+  done
+  echo "$(date) new version found no streams for the test films"
+  return 1
 }
 answers() {
   for i in $(seq 1 30); do
@@ -63,14 +79,30 @@ if [ "$OLD" != "$NEW" ] || [ "$1" = "force" ] || [ "$1" = "now" ] || [ -f "$PEND
   rm -f "$PENDING"
   echo "$(date) deploying $NEW"
   docker image inspect gpa:latest >/dev/null 2>&1 && docker tag gpa:latest gpa:previous
-  docker build -t gpa:latest /opt/gpa || { echo "$(date) build failed, keeping the running version"; exit 1; }
+  docker build -t gpa:latest /opt/gpa || { echo "$(date) build failed, keeping the running version"; docker image inspect gpa:previous >/dev/null 2>&1 && docker tag gpa:previous gpa:latest; exit 1; }
+  # the regression tests run inside the new image, with no network (every site is simulated), before it replaces the
+  # running version; if any check fails, the running version stays and the new one is not used
+  if [ -f /opt/gpa/tests/run-all.js ]; then
+    TESTS_OK=1
+    timeout 900 docker run --rm --network none --entrypoint node gpa:latest tests/run-all.js > /var/log/gpa-tests.log 2>&1 || TESTS_OK=0
+    # a copy where the addon can show it (/deploy/status)
+    VOL=$(docker volume inspect -f '{{.Mountpoint}}' gpa_state 2>/dev/null)
+    [ -n "$VOL" ] && { echo "$(date -u +%FT%TZ) $NEW tests $( [ $TESTS_OK = 1 ] && echo passed || echo FAILED)"; cat /var/log/gpa-tests.log; } > "$VOL/deploy-tests.log" 2>/dev/null
+    if [ "$TESTS_OK" = 0 ]; then
+      echo "$(date) tests failed for $NEW, keeping the running version (details: /var/log/gpa-tests.log)"
+      tail -15 /var/log/gpa-tests.log | sed 's/^/    /'
+      docker image inspect gpa:previous >/dev/null 2>&1 && docker tag gpa:previous gpa:latest
+      exit 1
+    fi
+    echo "$(date) tests passed: $(tail -1 /var/log/gpa-tests.log)"
+  fi
   docker stop -t 20 addon >/dev/null 2>&1
   docker rm -f addon >/dev/null 2>&1
   run gpa:latest
-  if answers; then
+  if answers && canary; then
     echo "$(date) running $NEW"
   elif docker image inspect gpa:previous >/dev/null 2>&1; then
-    echo "$(date) new version does not answer, going back to the previous one"
+    echo "$(date) new version does not answer properly, going back to the previous one"
     docker logs --tail 40 addon 2>&1 | sed 's/^/    /'
     docker rm -f addon >/dev/null 2>&1
     run gpa:previous

@@ -19,7 +19,7 @@ const fs = require('fs');
 const path = require('path');
 
 // ---------- settings (environment variables) ----------
-const VERSION = '1.25.1';
+const VERSION = '1.26.0';
 const PORT = Number(process.env.PORT) || 7000;
 let TMDB_API_KEY = (process.env.TMDB_API_KEY || '').trim();
 // a copy on another server (e.g. Oracle) can get the key from the main one (Render) with the relay password
@@ -106,6 +106,9 @@ function loadPlugin(file) {
         code = code.replace('let page = yield episodePage(`${series.link}/staffel-${season}/episode-${episode}`);',
             'const __gpaPath = season === 0 && globalThis.__gpaSpecial ? (yield globalThis.__gpaSpecial(BASE, series.link, getText)) : `${series.link}/staffel-${season}/episode-${episode}`;\n      if (!__gpaPath) return [];\n      let page = yield episodePage(__gpaPath);');
     }
+    // tell the server whether the special-episode hook went in (a plugin update that changes those lines would leave it
+    // out silently; then specials are not asked from that site at all, rather than by number)
+    if (/^function splitSeasonPath\(/m.test(code)) code += `\n;try { module.exports.__gpaSpecialHook = ${code.includes('globalThis.__gpaSpecial')}; } catch (e) {}\n`;
     // AniWorld/SerienStream: walking on through the site's seasons also checks whether the site splits its seasons
     // like IMDb (then IMDb's season/episode is used directly)
     if (process.env.NUMBERING_WALK !== '0' && /^function splitSeasonPath\(/m.test(code))
@@ -127,7 +130,10 @@ function loadFrom(dir) {
     for (const s of manifest.scrapers) {
         if (ONLY.length && !ONLY.includes(s.id)) continue;
         if (SKIP.includes(s.id)) continue;
-        const file = path.resolve(dir, s.filename.replace(/^providers\//, ''));
+        // a site whose update was turned down keeps its bundled version, also after a restart
+        let keptOld = [];
+        try { if (dir === CACHE_DIR) keptOld = JSON.parse(fs.readFileSync(path.join(CACHE_DIR, 'kept-old.json'), 'utf8')); } catch (e) {}
+        const file = path.resolve(keptOld.includes(s.id) ? BUNDLED_DIR : dir, s.filename.replace(/^providers\//, ''));
         try {
             let mod = loadPlugin(file);
             // FilmFrei24 rebuilt its site; while the plugin still reads the old page, use the new site API instead
@@ -167,6 +173,7 @@ function loadFrom(dir) {
     log(`loaded ${list.length} providers v${manifest.version} from ${dir === BUNDLED_DIR ? 'bundled copy' : 'update cache'}: ${list.map(p => p.id).join(', ')}`);
 }
 
+const UPDATE_TEST_TV = process.env.UPDATE_TEST_TV || '1399';   // Game of Thrones S1E1
 const UPDATE_TEST_TMDB = process.env.UPDATE_TEST_TMDB || '603';   // The Matrix: on almost every site
 async function update() {
     try {
@@ -179,19 +186,31 @@ async function update() {
             fs.writeFileSync(path.join(CACHE_DIR, s.filename.replace(/^providers\//, '')), await res.text());
         }
         fs.writeFileSync(path.join(CACHE_DIR, 'manifest.json'), JSON.stringify(manifest));
-        // try the new version on a sample film before switching; keep the old one if it does clearly worse
+        // try the new version on a sample film and a sample episode before switching, site by site: a site whose new
+        // version finds nothing where the old one found streams keeps its old version (the others take the update)
         const before = { list: providers, version: pluginVersion };
-        const sample = async () => (await Promise.all(providers.filter(p => p.types.includes('movie'))
-            .map(p => runProvider(p, UPDATE_TEST_TMDB, 'movie', null, null).then(l => (l || []).length, () => 0)))).reduce((a, b) => a + b, 0);
-        const oldScore = await sample();
+        const sample = async list => {
+            const out = {};
+            await Promise.all(list.map(async p => {
+                let n = 0;
+                if (p.types.includes('movie')) n += await runProvider(p, UPDATE_TEST_TMDB, 'movie', null, null).then(l => (l || []).length, () => 0);
+                if (p.types.includes('tv') && p.id !== 'serienstream') n += await runProvider(p, UPDATE_TEST_TV, 'tv', 1, 1).then(l => (l || []).length, () => 0);
+                out[p.id] = n;
+            }));
+            return out;
+        };
+        const oldScore = await sample(before.list);
         loadFrom(CACHE_DIR);
-        const newScore = await sample();
-        if (newScore < Math.max(1, Math.floor(oldScore / 2))) {
-            providers = before.list; pluginVersion = before.version;
-            log(`plugin update v${manifest.version} looked broken (${newScore} vs ${oldScore} test streams), keeping v${before.version}`);
-            return;
-        }
-        log(`plugin update v${manifest.version} passed its test (${newScore} vs ${oldScore} test streams)`);
+        const newScore = await sample(providers);
+        const keptOld = [];
+        providers = providers.map(p => {
+            if ((oldScore[p.id] || 0) > 0 && !newScore[p.id]) { const old = before.list.find(x => x.id === p.id); if (old) { keptOld.push(p.id); return old; } }
+            return p;
+        });
+        const sum = o => Object.values(o).reduce((a, b) => a + b, 0);
+        try { fs.writeFileSync(path.join(CACHE_DIR, 'kept-old.json'), JSON.stringify(keptOld)); } catch (e) {}
+        if (keptOld.length) log(`plugin update v${manifest.version}: ${keptOld.join(', ')} found nothing with the new version, keeping their previous version`);
+        log(`plugin update v${manifest.version} taken (${sum(newScore)} vs ${sum(oldScore)} test streams)`);
         cache.clear();
     } catch (e) {
         log(`update check failed, keeping v${pluginVersion}: ${e.message}`);
@@ -362,6 +381,7 @@ function sameSpecialTitle(wanted, candidate, show) {
     if (!words.length) return false;
     return words.every(x => c.has(x)) && nums.every(x => c.has(x) || c.has(String(Number(x))));
 }
+const specialHookIn = pid => { const p = providers.find(x => x.id === pid); return !!(p && p.mod && p.mod.__gpaSpecialHook); };
 async function specialPlan(imdb, tmdbId, episode) {
     const meta = (await cachedJson(`https://v3-cinemeta.strem.io/meta/series/${imdb}.json`, 12 * 3600 * 1000)).meta || {};
     const v = (meta.videos || []).find(x => Number(x.season) === 0 && Number(x.episode) === Number(episode));
@@ -375,7 +395,7 @@ async function specialPlan(imdb, tmdbId, episode) {
     } catch (e) {}
     const hint = { special: true, titles: [title], show: meta.name || '' };
     return { remap: { special: title, tmdbSeason: tmdbEp ? 0 : null, tmdbEpisode: tmdbEp },
-        for: pid => ABSOLUTE_SITES.includes(pid) ? [0, episode, hint] : tmdbEp ? [0, tmdbEp] : null };
+        for: pid => ABSOLUTE_SITES.includes(pid) ? (specialHookIn(pid) ? [0, episode, hint] : null) : tmdbEp ? [0, tmdbEp] : null };
 }
 
 async function numberingPlan(id, pType, tmdbId, season, episode) {
@@ -524,6 +544,37 @@ async function resolveAnimeId(id) {
     return { tmdbId, pType, season, episode };
 }
 
+// ---------- monitoring: how each site is doing (since the last start) ----------
+const providerStats = {};
+function noteProvider(id, n, ms, err) {
+    const s = providerStats[id] || (providerStats[id] = { lookups: 0, withStreams: 0, errors: 0, ms: 0, lastHit: null, lastError: null, sinceHit: 0 });
+    s.lookups++; s.ms += ms;
+    if (n > 0) { s.withStreams++; s.lastHit = new Date().toISOString(); s.sinceHit = 0; } else s.sinceHit++;
+    if (err) { s.errors++; s.lastError = `${new Date().toISOString().slice(0, 16)} ${String(err).slice(0, 80)}`; }
+}
+function monitor() {
+    const os = require('os');
+    let disk = null;
+    try { const f = fs.statfsSync(process.env.STATE_DIR || __dirname); disk = { freeGB: +(f.bavail * f.bsize / 1e9).toFixed(1), totalGB: +(f.blocks * f.bsize / 1e9).toFixed(1) }; } catch (e) {}
+    const mem = process.memoryUsage();
+    const sites = Object.fromEntries(Object.entries(providerStats).sort().map(([id, s]) => [id, {
+        lookups: s.lookups, found: s.lookups ? `${Math.round(100 * s.withStreams / s.lookups)}%` : '-', avgMs: s.lookups ? Math.round(s.ms / s.lookups) : null,
+        errors: s.errors, lastFound: s.lastHit, lastError: s.lastError,
+        // a site that used to find things and now hasn't for 25 look-ups in a row: worth a look
+        attention: s.withStreams > 0 && s.sinceHit >= 25 ? `nothing found in the last ${s.sinceHit} look-ups` : undefined,
+    }]));
+    return {
+        version: VERSION, upSince: new Date(Date.now() - process.uptime() * 1000).toISOString(),
+        server: { memoryMB: Math.round(mem.rss / 1048576), heapMB: Math.round(mem.heapUsed / 1048576), systemFreeMB: Math.round(os.freemem() / 1048576), load: os.loadavg().map(x => +x.toFixed(2)), cpus: os.cpus().length, disk },
+        warp: net.warpOn(), relay: (() => { const u = passthrough.usage(); return { usedMBSinceStart: u.usedMB, capGB: u.capGB, backoff: u.backoff }; })(),
+        streamChecks: verifyStats, rightContent: identity.summary(), streamHealth: (() => { const h = health.summary(); return { tracked: h.tracked, working: h.working, failing: h.failingNow, hidden: h.hiddenNow.length }; })(),
+        serienstream: (() => { try { const x = require('./sto-access.js').status(); return { links: x.links, login: x.login, availabilityPercent: x.availabilityPercent, requestLimit: x.requestLimit }; } catch (e) { return null; } })(),
+        backup: (() => { try { const b = require('./backup.js').status(); return { lastBackup: b.lastBackup && b.lastBackup.at, lastError: b.lastError }; } catch (e) { return null; } })(),
+        pausedSites: providers.filter(p => p.pausedUntil > Date.now()).map(p => p.id),
+        sites,
+    };
+}
+
 // which providers had streams for a show last time (any episode): tmdb show -> Set of provider ids
 const knownProviders = new Map();
 const KNOWN_GRACE_MS = Number(process.env.KNOWN_GRACE_MS) || 1500;
@@ -575,8 +626,9 @@ async function lookup(type, id) {
                 results.push(item);
             });   // a host's error word ("RELOAD") is no link
             log(`  ${p.id}: ${(list || []).length} streams in ${Date.now() - started} ms`);
+            noteProvider(p.id, (list || []).length, Date.now() - started, null);
         })
-        .catch(err => log(`  ${p.id}: error ${err.message}`)));
+        .catch(err => { log(`  ${p.id}: error ${err.message}`); noteProvider(p.id, 0, Date.now() - started, err.message); }));
 
     let finished = 0;
     runs.forEach(r => r.then(() => { finished++; }));
@@ -745,7 +797,70 @@ const verifyQueue = [];
 function verifySlot() { return verifying < 3 ? Promise.resolve(verifying++) : new Promise(r => verifyQueue.push(r)).then(() => verifying++); }
 function verifyDone() { verifying--; const next = verifyQueue.shift(); if (next) next(); }
 const verifyStats = { checked: 0, failed: 0 };
+// ---------- is it the right film / episode? (identity.js) ----------
+const identity = require('./identity.js');
+const providerOfStream = st => { const k = srcKey.get(st); return k ? k.split('|')[1] : null; };
+const toLocal = u => publicBase ? u.replace(publicBase, `http://127.0.0.1:${(server.address() || {}).port || PORT}`) : u;
+// running time TMDB gives for what was asked (minutes), and for a film the running times of other films with the same title
+async function expectedMinutes(type, id) {
+    const [ref, s, e] = id.split(':').filter(x => x !== 'tmdb');
+    const episodic = type !== 'movie' && s != null && e != null;
+    const pType = episodic ? 'tv' : 'movie';
+    const tmdbId = /^tt\d+$/.test(ref) ? await toTmdb(ref, pType) : /^\d+$/.test(ref) ? ref : null;
+    if (!tmdbId) return null;
+    if (!episodic) {
+        const d = await cachedJson(`https://api.themoviedb.org/3/movie/${tmdbId}?api_key=${TMDB_API_KEY}`, 24 * 3600e3);
+        const others = [];
+        try {
+            const sr = await cachedJson(`https://api.themoviedb.org/3/search/movie?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(d.title || '')}`, 24 * 3600e3);
+            const same = (sr.results || []).filter(x => String(x.id) !== String(tmdbId) && (x.title || '').toLowerCase() === String(d.title || '').toLowerCase()).slice(0, 3);
+            for (const o of same) { const od = await cachedJson(`https://api.themoviedb.org/3/movie/${o.id}?api_key=${TMDB_API_KEY}`, 24 * 3600e3); if (od.runtime) others.push(od.runtime); }
+        } catch (err) {}
+        return { kind: 'movie', want: d.runtime || null, others };
+    }
+    // episodes: only where the sites were asked with the same numbers (not remapped anime, not specials)
+    const plan = await numberingPlan(id, 'tv', tmdbId, Number(s), Number(e));
+    if (plan.remap || Number(s) === 0) return null;
+    let want = null;
+    try { want = (await cachedJson(`https://api.themoviedb.org/3/tv/${tmdbId}/season/${s}/episode/${e}?api_key=${TMDB_API_KEY}`, 24 * 3600e3)).runtime || null; } catch (err) {}
+    if (!want) { try { const d = await cachedJson(`https://api.themoviedb.org/3/tv/${tmdbId}?api_key=${TMDB_API_KEY}`, 24 * 3600e3); want = (d.episode_run_time || [])[0] || null; } catch (err) {} }
+    return { kind: 'episode', want, others: [] };
+}
+const IDENTITY = process.env.IDENTITY_CHECK !== '0';
+function checkIdentityLater(key, entry, streams) {
+    if (!IDENTITY || !TMDB_API_KEY || !streams.length) return;
+    setTimeout(async () => {
+        const [type, ...rest] = key.split(':');
+        const id = rest.join(':');
+        // one stream per site + video host that has no recent verdict for this title (hosts of one site can carry
+        // different uploads: on 27 Nov Filmo's Byse file of "Total Recall" (1990) was the film, its VOE file a 130-min cut)
+        const pick = new Map();
+        for (const st of streams) {
+            const k = srcKey.get(st);
+            if (!k || pick.has(k) || identity.get(k) || st.ytId || st.externalUrl || !/^https?:/.test(st.url || '')) continue;
+            pick.set(k, st);
+        }
+        if (!pick.size) return;
+        let exp = null;
+        try { exp = await expectedMinutes(type, id); } catch (e) {}
+        if (!exp || !exp.want) return;
+        const wrong = new Set();
+        await Promise.all([...pick].map(async ([p, st]) => {
+            await verifySlot();
+            let got = null;
+            try { got = await identity.durationMinutes(toLocal(st.url), Object.assign({}, ((st.behaviorHints || {}).proxyHeaders || {}).request)); } catch (e) {} finally { verifyDone(); }
+            const v = identity.judge(exp.kind, exp.want, got, exp.others);
+            identity.stats.measured++; identity.stats[v.v]++;
+            if (v.v === 'unknown') return;
+            identity.record(p, Object.assign({ got: got && Math.round(got), want: exp.want }, v));
+            if (v.v === 'mismatch') { wrong.add(p); log(`  ${p}: something else (${v.why}), left out for this title`); }
+        }));
+        if (wrong.size && cache.get(key) === entry) entry.promise = entry.promise.then(list => list.filter(st => !wrong.has(srcKey.get(st))));
+    }, 5000).unref();
+}
+
 function verifyLater(key, entry, streams) {
+    checkIdentityLater(key, entry, streams);
     if (!VERIFY || streams.length < 2) return;
     setTimeout(async () => {
         // the first links, plus a few hidden ones further down: that is how a recovered hoster comes back
@@ -1054,7 +1169,7 @@ const server = http.createServer(async (req, res) => {
         if (!providers.length) problems.push('no providers loaded');
         if (process.env.WARP !== '0' && warpDownSince && Date.now() - warpDownSince > 30 * 60000) problems.push('WARP down for over 30 minutes');
         const paused = providers.filter(p => p.pausedUntil > Date.now()).map(p => p.id);
-        return send(res, problems.length ? 503 : 200, { ok: !problems.length, problems, version: VERSION, upSince: new Date(Date.now() - process.uptime() * 1000).toISOString(), warp: net.warpOn(), warpUpAfterSeconds: net.warpStartSeconds(), addon: `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}/manifest.json`, plugins: pluginVersion, providers: providers.map(p => p.id), paused, tmdbKey: !!TMDB_API_KEY, tmdbKeyStatus: keyStatus, linkChecks: verifyStats, serienstreamLogin: require('./sto-session.js').status().loggedIn, serienstreamCheck: (() => { if (!net.stoInit()) return null; const x = net.stoStatus(); return { links: x.links, meaning: x.meaning, since: x.since, login: x.login, availabilityPercent: x.availabilityPercent, details: '/sto/status' }; })(), notify: (() => { const n = require('./notify.js').state; return { lastRun: n.lastRun, serienstream: n.sto, sent: n.sent.slice(0, 3) }; })(), downHosts: net.status().down });
+        return send(res, problems.length ? 503 : 200, { ok: !problems.length, problems, version: VERSION, upSince: new Date(Date.now() - process.uptime() * 1000).toISOString(), warp: net.warpOn(), warpUpAfterSeconds: net.warpStartSeconds(), addon: `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}/manifest.json`, plugins: pluginVersion, providers: providers.map(p => p.id), paused, tmdbKey: !!TMDB_API_KEY, tmdbKeyStatus: keyStatus, linkChecks: verifyStats, serienstreamLogin: require('./sto-session.js').status().loggedIn, serienstreamCheck: (() => { if (!net.stoInit()) return null; const x = net.stoStatus(); return { links: x.links, meaning: x.meaning, since: x.since, login: x.login, availabilityPercent: x.availabilityPercent, details: '/sto/status' }; })(), notify: (() => { const n = require('./notify.js').state; return { lastRun: n.lastRun, serienstream: n.sto, sent: n.sent.slice(0, 3) }; })(), downHosts: net.status().down, identity: identity.summary() });
     }
     if (url === '/logo.png') {
         try {
@@ -1146,6 +1261,13 @@ ${ok && !enc ? '<p>Saved until the next server update (this machine could not cr
         const k = new URL(req.url, 'http://x').searchParams.get('key') || '';
         const e = cache.get(k);
         return send(res, 200, e ? { key: k, ageSeconds: Math.round((Date.now() - e.time) / 1000), keptMinutes: Math.round(e.ttl / 60000) } : { key: k, cached: false });
+    }
+    if (url === '/monitor') return send(res, 200, monitor());
+    // result of the regression tests the deploy script ran on the newest upload (written by gpa-deploy.sh)
+    if (url === '/deploy/status') {
+        let text = '';
+        try { text = fs.readFileSync(path.join(process.env.STATE_DIR || '', 'deploy-tests.log'), 'utf8'); } catch (e) {}
+        return send(res, 200, { running: VERSION, lastTestRun: text ? text.split('\n')[0] : null, results: text ? text.split('\n').slice(1).filter(Boolean).slice(-25) : [] });
     }
     if (url === '/backup/status') return send(res, 200, require('./backup.js').status());
     if (url === '/backup/test') {
@@ -1360,7 +1482,7 @@ ${newKey ? `<h3>Your backup key: keep it somewhere safe (password manager or a n
     try {
         // order: working first, failing (or on a video server we're pausing right now) last, hidden left out
         recentRequests.unshift(`${new Date().toISOString().slice(11, 19)} ${m[1]} ${m[2]}`); recentRequests.length = Math.min(recentRequests.length, 30);
-        const streams = health.apply(await getStreams(m[1], m[2]), st => srcKey.get(st), st => passthrough.paused(st.url));
+        const streams = health.apply((await getStreams(m[1], m[2])).filter(st => !identity.isMismatch(srcKey.get(st))), st => srcKey.get(st), st => passthrough.paused(st.url));
         // autoplay asks for the next episode only seconds before it starts; have the answer ready by then
         const ep = m[1] !== 'movie' && m[2].match(/^(.*):(\d+):(\d+)$/);
         if (PREFETCH && ep && streams.length) {
@@ -1407,6 +1529,7 @@ if (require.main === module) {
         try { require('./sto-access.js')._save(); } catch (e) {}
         try { require('./notify.js').save(); } catch (e) {}
         try { health.save(); } catch (e) {}
+        try { identity.save(); } catch (e) {}
         server.close();
         setTimeout(() => process.exit(0), 1500).unref();
     });

@@ -1,0 +1,23 @@
+// Plex linking (PIN flow), status, and the limited read-only catalogue look-up
+const path=require('path'),fs=require('fs'),crypto=require('crypto');const D=path.resolve(process.argv[2]);const ok=(c,m)=>{console.log((c?'PASS ':'FAIL ')+m);if(!c)process.exitCode=1};
+const STATE=fs.mkdtempSync('/tmp/px-');Object.assign(process.env,{TMDB_API_KEY:'k',WARP:'0',PREFETCH:'0',VERIFY:'0',STATE_DIR:STATE,ADMIN_HASH:crypto.createHash('sha256').update('pw').digest('hex')});
+const rf=fetch;let approved=false;const seen=[];
+globalThis.fetch=async(u,o={})=>{u=String(u);seen.push([u,o.headers||{}]);
+ if(u.startsWith('https://plex.tv/api/v2/pins?'))return new Response(JSON.stringify({id:42,code:'abcd'}));
+ if(u==='https://plex.tv/api/v2/pins/42')return new Response(JSON.stringify(approved?{id:42,authToken:'SECRET-TOKEN'}:{id:42,authToken:null}));
+ if(u.startsWith('https://vod.provider.plex.tv/'))return new Response(JSON.stringify({MediaContainer:{echo:(o.headers||{})['X-Plex-Token']}}));
+ return new Response('',{status:404})};
+const A=require(D+'/server.js');A.loadFrom(D);
+A.server.listen(0,async()=>{const b='http://127.0.0.1:'+A.server.address().port;const post=(p,body)=>rf(b+p,{method:'POST',body,headers:{'Content-Type':'application/x-www-form-urlencoded'}}).then(r=>r.text());
+ let t=await post('/plex/link','token=nope&do=link');ok(/Wrong admin password/.test(t),'wrong admin password refused');
+ t=await post('/plex/link','token=pw&do=link');ok(t.includes('https://app.plex.tv/auth#?clientID=gpa-')&&t.includes('code=abcd'),'link page points to Plex\'s own sign-in page with the PIN');
+ let f=await (await rf(b+'/plex/finish')).json();ok(f.linked===false,'before approval: not linked');
+ approved=true;f=await (await rf(b+'/plex/finish')).json();ok(f.linked===true,'after approval on Plex: linked');
+ const st=await (await rf(b+'/plex/status')).json();ok(st.linked&&!JSON.stringify(st).includes('SECRET'),'status shows linked, never the token');
+ const file=fs.readFileSync(path.join(STATE,'plex.json'),'utf8');const mode=fs.statSync(path.join(STATE,'plex.json')).mode&0o777;ok(file.includes('SECRET-TOKEN')&&mode===0o600,'token kept on the server only, file readable by the addon only ('+mode.toString(8)+')');
+ let r=await (await rf(b+'/plex/try?url='+encodeURIComponent('https://vod.provider.plex.tv/library/sections'))).json();ok(r.status===200&&!r.body.includes('SECRET')&&r.body.includes('<token>'),'catalogue look-up works and never echoes the token: '+r.body);
+ r=await (await rf(b+'/plex/try?url='+encodeURIComponent('https://evil.example/x'))).json();ok(r.error&&/only Plex/.test(r.error),'other addresses refused');
+ r=await (await rf(b+'/plex/try?url='+encodeURIComponent('https://plex.tv/api/v2/user'))).json();ok(r.error,'account pages on plex.tv refused (no account details)');
+ const pinReq=seen.find(([u])=>u.startsWith('https://plex.tv/api/v2/pins?'));ok(pinReq&&!('X-Plex-Token' in pinReq[1]),'PIN request carries no token header');
+ t=await post('/plex/link','token=pw&do=unlink');const st2=await (await rf(b+'/plex/status')).json();ok(!st2.linked,'unlink works');
+ process.exit()});
