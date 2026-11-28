@@ -5,7 +5,8 @@
 const { spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const root = path.resolve(__dirname, '..');
+// works from a tests/ folder or from the main folder (GitHub's web upload may put the files there)
+const root = fs.existsSync(path.join(__dirname, 'server.js')) ? __dirname : path.resolve(__dirname, '..');
 const tests = fs.readdirSync(__dirname).filter(f => /-test\.js$/.test(f)).sort();
 let pass = 0, fail = 0;
 const failed = [];

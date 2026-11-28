@@ -82,9 +82,10 @@ if [ "$OLD" != "$NEW" ] || [ "$1" = "force" ] || [ "$1" = "now" ] || [ -f "$PEND
   docker build -t gpa:latest /opt/gpa || { echo "$(date) build failed, keeping the running version"; docker image inspect gpa:previous >/dev/null 2>&1 && docker tag gpa:previous gpa:latest; exit 1; }
   # the regression tests run inside the new image, with no network (every site is simulated), before it replaces the
   # running version; if any check fails, the running version stays and the new one is not used
-  if [ -f /opt/gpa/tests/run-all.js ]; then
+  RUNALL=""; [ -f /opt/gpa/tests/run-all.js ] && RUNALL=tests/run-all.js; [ -z "$RUNALL" ] && [ -f /opt/gpa/run-all.js ] && RUNALL=run-all.js
+  if [ -n "$RUNALL" ]; then
     TESTS_OK=1
-    timeout 900 docker run --rm --network none --entrypoint node gpa:latest tests/run-all.js > /var/log/gpa-tests.log 2>&1 || TESTS_OK=0
+    timeout 900 docker run --rm --network none --entrypoint node gpa:latest "$RUNALL" > /var/log/gpa-tests.log 2>&1 || TESTS_OK=0
     # a copy where the addon can show it (/deploy/status)
     VOL=$(docker volume inspect -f '{{.Mountpoint}}' gpa_state 2>/dev/null)
     [ -n "$VOL" ] && { echo "$(date -u +%FT%TZ) $NEW tests $( [ $TESTS_OK = 1 ] && echo passed || echo FAILED)"; cat /var/log/gpa-tests.log; } > "$VOL/deploy-tests.log" 2>/dev/null

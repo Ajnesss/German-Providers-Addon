@@ -38,11 +38,12 @@ function record(k, v) { verdicts.set(k, Object.assign({ at: Date.now() }, v)); i
 
 // ---------- length of a stream (minutes), through the server's own relay address ----------
 const be32 = (b, o) => b.readUInt32BE(o);
-async function durationMinutes(url, headers = {}, fetchFn = fetch) {
+async function durationMinutes(url, headers = {}, fetchFn = fetch, info = {}) {
+    info.why = '';
     const h = Object.assign({ 'User-Agent': 'ExoPlayer', 'X-Gpa-Check': '1' }, headers);
     const get = (u, range) => fetchFn(u, { headers: Object.assign({}, h, range ? { Range: range } : {}), signal: AbortSignal.timeout(20000) });
     let r = await get(url, 'bytes=0-65535');
-    if (r.status >= 400) return null;
+    if (r.status >= 400) { info.why = `HTTP ${r.status}`; return null; }
     let buf = Buffer.from(await r.arrayBuffer());
     let head = buf.toString('utf8', 0, 200).trim();
     let base = r.url || url;
@@ -53,16 +54,16 @@ async function durationMinutes(url, headers = {}, fetchFn = fetch) {
             const lines = text.split(/\r?\n/);
             const i = lines.findIndex(l => l.startsWith('#EXT-X-STREAM-INF'));
             const next = lines.slice(i + 1).find(l => l.trim() && !l.startsWith('#'));
-            if (!next) return null;
+            if (!next) { info.why = 'empty master playlist'; return null; }
             base = new URL(next.trim(), base).toString();
             r = await get(base); buf = Buffer.from(await r.arrayBuffer()); head = buf.toString('utf8', 0, 200).trim();
             continue;
         }
-        if (!/#EXT-X-ENDLIST/.test(text)) return null;   // a live or unfinished playlist has no fixed length
+        if (!/#EXT-X-ENDLIST/.test(text)) { info.why = 'playlist without end mark'; return null; }   // a live or unfinished playlist has no fixed length
         const secs = [...text.matchAll(/#EXTINF:([\d.]+)/g)].reduce((a, m) => a + Number(m[1]), 0);
         return secs > 0 ? secs / 60 : null;
     }
-    if (buf.length < 16 || buf.toString('latin1', 4, 8) !== 'ftyp') return null;
+    if (buf.length < 16 || buf.toString('latin1', 4, 8) !== 'ftyp') { info.why = `not a playlist or MP4 (${(r.headers.get('content-type') || '?').split(';')[0]}, ${JSON.stringify(head.slice(0, 20))})`; return null; }
     // MP4: walk the top-level boxes to "moov" and read its "mvhd" (time scale + duration)
     const total = Number(((r.headers.get('content-range') || '').split('/')[1]) || 0);
     let pos = 0;
@@ -74,15 +75,16 @@ async function durationMinutes(url, headers = {}, fetchFn = fetch) {
         if (size === 1) size = Number((BigInt(be32(hb, 8)) << 32n) | BigInt(be32(hb, 12)));
         if (type === 'moov') {
             const m = pos + 8 + 120 <= buf.length ? buf.subarray(pos + 8, pos + 8 + 120) : Buffer.from(await (await get(url, `bytes=${pos + 8}-${pos + 8 + 119}`)).arrayBuffer());
-            if (m.toString('latin1', 4, 8) !== 'mvhd') return null;
+            if (m.toString('latin1', 4, 8) !== 'mvhd') { info.why = 'moov without mvhd'; return null; }
             const v = m[8];
             const scale = v === 1 ? be32(m, 28) : be32(m, 20);
             const dur = v === 1 ? Number((BigInt(be32(m, 32)) << 32n) | BigInt(be32(m, 36))) : be32(m, 24);
             return scale ? dur / scale / 60 : null;
         }
-        if (size < 8 || (total && pos + size >= total)) return null;
+        if (size < 8 || (total && pos + size >= total)) { info.why = `no moov box (${type} at ${pos}, file ${total})`; return null; }
         pos += size;
     }
+    info.why = 'too many boxes';
     return null;
 }
 
@@ -105,7 +107,9 @@ function judge(kind, want, got, others = []) {
 function summary() {
     const now = Date.now();
     const list = [...verdicts.entries()].filter(([, v]) => now - v.at < KEEP_MS);
-    return { stats, checkedTitles: list.length, mismatches: list.filter(([, v]) => v.v === 'mismatch').map(([k, v]) => `${k}: ${v.why}`).slice(0, 40) };
+    return { stats, recentUnknown, checkedTitles: list.length, mismatches: list.filter(([, v]) => v.v === 'mismatch').map(([k, v]) => `${k}: ${v.why}`).slice(0, 40) };
 }
 
-module.exports = { durationMinutes, judge, get, isMismatch, record, summary, save, stats, _reset: () => verdicts.clear() };
+const recentUnknown = [];
+function noteUnknown(k, why) { recentUnknown.unshift(`${k}: ${why}`); recentUnknown.length = Math.min(recentUnknown.length, 15); }
+module.exports = { noteUnknown, durationMinutes, judge, get, isMismatch, record, summary, save, stats, _reset: () => verdicts.clear() };

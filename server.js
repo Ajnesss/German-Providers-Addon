@@ -19,7 +19,7 @@ const fs = require('fs');
 const path = require('path');
 
 // ---------- settings (environment variables) ----------
-const VERSION = '1.26.0';
+const VERSION = '1.26.1';
 const PORT = Number(process.env.PORT) || 7000;
 let TMDB_API_KEY = (process.env.TMDB_API_KEY || '').trim();
 // a copy on another server (e.g. Oracle) can get the key from the main one (Render) with the relay password
@@ -848,10 +848,12 @@ function checkIdentityLater(key, entry, streams) {
         await Promise.all([...pick].map(async ([p, st]) => {
             await verifySlot();
             let got = null;
-            try { got = await identity.durationMinutes(toLocal(st.url), Object.assign({}, ((st.behaviorHints || {}).proxyHeaders || {}).request)); } catch (e) {} finally { verifyDone(); }
+            let why = '';
+            const info = {};
+            try { got = await identity.durationMinutes(toLocal(st.url), Object.assign({}, ((st.behaviorHints || {}).proxyHeaders || {}).request), undefined, info); why = info.why; } catch (e) { why = e.message; } finally { verifyDone(); }
             const v = identity.judge(exp.kind, exp.want, got, exp.others);
             identity.stats.measured++; identity.stats[v.v]++;
-            if (v.v === 'unknown') return;
+            if (v.v === 'unknown') { identity.noteUnknown(p, why || 'no length'); return; }
             identity.record(p, Object.assign({ got: got && Math.round(got), want: exp.want }, v));
             if (v.v === 'mismatch') { wrong.add(p); log(`  ${p}: something else (${v.why}), left out for this title`); }
         }));
