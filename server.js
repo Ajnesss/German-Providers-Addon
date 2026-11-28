@@ -19,7 +19,7 @@ const fs = require('fs');
 const path = require('path');
 
 // ---------- settings (environment variables) ----------
-const VERSION = '1.26.1';
+const VERSION = '1.26.2';
 const PORT = Number(process.env.PORT) || 7000;
 let TMDB_API_KEY = (process.env.TMDB_API_KEY || '').trim();
 // a copy on another server (e.g. Oracle) can get the key from the main one (Render) with the relay password
@@ -1269,7 +1269,10 @@ ${ok && !enc ? '<p>Saved until the next server update (this machine could not cr
     if (url === '/deploy/status') {
         let text = '';
         try { text = fs.readFileSync(path.join(process.env.STATE_DIR || '', 'deploy-tests.log'), 'utf8'); } catch (e) {}
-        return send(res, 200, { running: VERSION, lastTestRun: text ? text.split('\n')[0] : null, results: text ? text.split('\n').slice(1).filter(Boolean).slice(-25) : [] });
+        let log = '';
+        try { log = fs.readFileSync(path.join(process.env.STATE_DIR || '', 'deploy-log.txt'), 'utf8'); } catch (e) {}
+        return send(res, 200, { running: VERSION, lastTestRun: text ? text.split('\n')[0] : null, results: text ? text.split('\n').slice(1).filter(Boolean).slice(-25) : [],
+            deployLog: log.split('\n').filter(Boolean).filter(l => !/^\s/.test(l) || /FAIL|✗/.test(l)).slice(-15) });
     }
     if (url === '/backup/status') return send(res, 200, require('./backup.js').status());
     if (url === '/backup/test') {

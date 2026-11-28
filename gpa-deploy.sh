@@ -59,6 +59,12 @@ tx() {
   timeout 15 docker stats --no-stream --format '{{.NetIO}}' addon 2>/dev/null | awk -F'/' '{print $2}' | tr -d ' ' \
     | awk '{v=$0; u=v; gsub(/[0-9.]/,"",u); gsub(/[A-Za-z]/,"",v); m=1; if(u=="kB")m=1e3; else if(u=="MB")m=1e6; else if(u=="GB")m=1e9; else if(u=="TB")m=1e12; printf "%.0f", v*m}'
 }
+# what the last deploy did, handed to the running addon (shown at /deploy/status): the test log and the end of this
+# script's own log. Copied into the container, so it doesn't depend on where Docker keeps its volumes.
+report() {
+  [ -f /var/log/gpa-tests.log ] && docker cp /var/log/gpa-tests.log addon:/state/deploy-tests.log >/dev/null 2>&1
+  tail -40 /var/log/gpa-deploy.log > /var/log/gpa-deploy-tail.log 2>/dev/null && docker cp /var/log/gpa-deploy-tail.log addon:/state/deploy-log.txt >/dev/null 2>&1
+}
 PENDING=/var/lib/gpa-deploy-pending
 RUNNING=0; docker ps --format '{{.Names}}' | grep -qx addon && RUNNING=1
 if [ "$OLD" != "$NEW" ] || [ "$1" = "force" ] || [ "$1" = "now" ] || [ -f "$PENDING" ] || [ "$RUNNING" = 0 ]; then
@@ -85,28 +91,36 @@ if [ "$OLD" != "$NEW" ] || [ "$1" = "force" ] || [ "$1" = "now" ] || [ -f "$PEND
   RUNALL=""; [ -f /opt/gpa/tests/run-all.js ] && RUNALL=tests/run-all.js; [ -z "$RUNALL" ] && [ -f /opt/gpa/run-all.js ] && RUNALL=run-all.js
   if [ -n "$RUNALL" ]; then
     TESTS_OK=1
-    timeout 900 docker run --rm --network none --entrypoint node gpa:latest "$RUNALL" > /var/log/gpa-tests.log 2>&1 || TESTS_OK=0
+    echo "$(date -u +%FT%TZ) $NEW tests running ($RUNALL)" > /var/log/gpa-tests.log
+    timeout 900 docker run --rm --network none --entrypoint node gpa:latest "$RUNALL" >> /var/log/gpa-tests.log 2>&1 || TESTS_OK=0
+    sed -i "1s/tests running.*/tests $( [ $TESTS_OK = 1 ] && echo passed || echo FAILED)/" /var/log/gpa-tests.log
     # a copy where the addon can show it (/deploy/status)
     VOL=$(docker volume inspect -f '{{.Mountpoint}}' gpa_state 2>/dev/null)
-    [ -n "$VOL" ] && { echo "$(date -u +%FT%TZ) $NEW tests $( [ $TESTS_OK = 1 ] && echo passed || echo FAILED)"; cat /var/log/gpa-tests.log; } > "$VOL/deploy-tests.log" 2>/dev/null
+    [ -n "$VOL" ] && cp /var/log/gpa-tests.log "$VOL/deploy-tests.log" 2>/dev/null
     if [ "$TESTS_OK" = 0 ]; then
       echo "$(date) tests failed for $NEW, keeping the running version (details: /var/log/gpa-tests.log)"
       tail -15 /var/log/gpa-tests.log | sed 's/^/    /'
       docker image inspect gpa:previous >/dev/null 2>&1 && docker tag gpa:previous gpa:latest
+      report
       exit 1
     fi
     echo "$(date) tests passed: $(tail -1 /var/log/gpa-tests.log)"
+  else
+    echo "$(date -u +%FT%TZ) $NEW tests NOT RUN (no run-all.js found)" > /var/log/gpa-tests.log
+    echo "$(date) no run-all.js found, deploying without tests"
   fi
   docker stop -t 20 addon >/dev/null 2>&1
   docker rm -f addon >/dev/null 2>&1
   run gpa:latest
   if answers && canary; then
     echo "$(date) running $NEW"
+    report
   elif docker image inspect gpa:previous >/dev/null 2>&1; then
     echo "$(date) new version does not answer properly, going back to the previous one"
     docker logs --tail 40 addon 2>&1 | sed 's/^/    /'
     docker rm -f addon >/dev/null 2>&1
     run gpa:previous
+    answers; report
   fi
   docker image prune -f >/dev/null
 fi
