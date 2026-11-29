@@ -19,7 +19,7 @@ const fs = require('fs');
 const path = require('path');
 
 // ---------- settings (environment variables) ----------
-const VERSION = '1.26.2';
+const VERSION = '1.26.3';
 const PORT = Number(process.env.PORT) || 7000;
 let TMDB_API_KEY = (process.env.TMDB_API_KEY || '').trim();
 // a copy on another server (e.g. Oracle) can get the key from the main one (Render) with the relay password
@@ -45,8 +45,13 @@ const RELAY_TOKEN = (process.env.RELAY_TOKEN || '').trim();   // password for /r
 const ADMIN_HASH = (process.env.ADMIN_HASH || '14b12f6d3628e6cfb80d96fc6fae5184ecdcb61507ee832ba1b38d95ec795cfe').trim().toLowerCase();
 const adminOk = q => {
     const t = String((q && q.get('token')) || '');
-    return !!t && require('crypto').createHash('sha256').update(t).digest('hex') === ADMIN_HASH;
+    if (!t) return false;
+    const a = require('crypto').createHash('sha256').update(t).digest(), b = Buffer.from(ADMIN_HASH, 'hex');
+    return a.length === b.length && require('crypto').timingSafeEqual(a, b);
 };
+// admin-only pages (look-ups, scans, audits, diagnostics, restore test): password + hourly limits, see admin-gate.js
+const adminGate = require('./admin-gate.js');
+const gate = adminGate.createGate(adminOk);
 if (!TMDB_API_KEY && process.env.RELAY_TOKEN) { const k = keyFromRepo(); if (k) { TMDB_API_KEY = k; keyStatus = 'from encrypted file'; } }
 const TIMEOUT_MS = Number(process.env.TIMEOUT_MS) || 15000;       // how long the addon waits before answering
 const CACHE_MIN = Number(process.env.CACHE_MINUTES) || 1440;      // reuse results; expired links refresh themselves on play
@@ -1162,6 +1167,13 @@ const server = http.createServer(async (req, res) => {
     if ((req.url || '').startsWith('/p/')) return passthrough.handle(req, res, publicBase || `http://${req.headers.host}`);
     const url = decodeURIComponent((req.url || '/').split('?')[0]);
     if (req.method === 'OPTIONS') return send(res, 204, {});
+    {
+        const denied = gate.check(url, new URL(req.url || '/', 'http://x').searchParams, adminGate.clientOf(req));
+        if (denied) {
+            if (denied.retryAfter) res.setHeader('Retry-After', String(denied.retryAfter));
+            return send(res, denied.status, denied.body);
+        }
+    }
     if (url === '/streams/health') return send(res, 200, Object.assign(health.summary(), { relayBackoff: passthrough.usage().backoff, recentRequests }));
     if (url === '/sto/status') { net.stoInit(); return send(res, 200, net.stoStatus()); }
     if (url === '/' || url === '/health') {

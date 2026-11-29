@@ -36,7 +36,7 @@ gh.listen(0,async()=>{
  const st=await (await fetch(b+'/backup/status')).json();ok(st.setUp&&!JSON.stringify(st).includes('ghp_')&&!JSON.stringify(st).includes(key),'status page shows no token and no key');
  t=await post('token=pw&do=setup&repo=me/backups');ok(/Backup saved/.test(t)&&!/<code>/.test(t),'second backup keeps the same key and does not show it again');
  // 2. restore test, nothing changed
- const rt=await (await fetch(b+'/backup/test')).json();
+ const rt=await (await fetch(b+'/backup/test?token=pw')).json();
  ok(rt.ok&&rt.restored.health===3&&rt.restored.stoLinks===2&&rt.restored.stoEpisodes===1&&rt.restored.plexLinked===true,'restore test: backup decrypted, unpacked and loaded by the addon\'s own modules: '+JSON.stringify(rt.restored));
  ok(rt.live&&rt.live.health===rt.restored.health&&rt.live.plexLinked===rt.restored.plexLinked,'restored copy matches the running addon: live '+JSON.stringify(rt.live));
  ok(!fs.readdirSync(os.tmpdir()).some(n=>n.startsWith('gpa-restore-test-')),'restore test leaves no scratch files behind');

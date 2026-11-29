@@ -1,6 +1,6 @@
 // anime numbering: one plan for stream requests and debug jobs; unsure -> anime sites not asked
 const path=require('path'),fs=require('fs');const D=path.resolve(process.argv[2]);const ok=(c,m)=>{console.log((c?'PASS ':'FAIL ')+m);if(!c)process.exitCode=1};
-Object.assign(process.env,{TMDB_API_KEY:'k',WARP:'0',PREFETCH:'0',VERIFY:'0',SOFT_MS:'0',STATE_DIR:fs.mkdtempSync('/tmp/g-')});
+Object.assign(process.env,{TMDB_API_KEY:'k',WARP:'0',PREFETCH:'0',VERIFY:'0',SOFT_MS:'0',STATE_DIR:fs.mkdtempSync('/tmp/g-'),ADMIN_HASH:require('crypto').createHash('sha256').update('pw').digest('hex')});
 const imdbSplit=[8,22,17];const vids=[];imdbSplit.forEach((n,i)=>{for(let e=1;e<=n;e++)vids.push({season:i+1,episode:e})});
 const shows={10:{genres:[{id:16}],original_language:'ja',seasons:[{season_number:1,episode_count:30},{season_number:2,episode_count:40}]}};
 let cinemetaDown=false;const rf=fetch;
@@ -19,6 +19,6 @@ A.server.listen(0,async()=>{const b='http://127.0.0.1:'+A.server.address().port;
  r=await ask('tt9:1:3');ok(String(r.aw)==='1,3'&&String(r.huhu)==='1,3','IMDb list unavailable but season 1 -> asked as is: '+JSON.stringify(r));
  cinemetaDown=false;
  await new Promise(x=>setTimeout(x,50));
- const j=await (await rf(`${b}/debug/start/series/tt9:2:1/aniworld,huhuto`)).json();let d;for(let i=0;i<40;i++){await new Promise(x=>setTimeout(x,100));d=await (await rf(b+j.result)).json();if(d.done)break}
+ const j=await (await rf(`${b}/debug/start/series/tt9:2:1/aniworld,huhuto?token=pw`)).json();let d;for(let i=0;i<40;i++){await new Promise(x=>setTimeout(x,100));d=await (await rf(b+j.result+'?token=pw')).json();if(d.done)break}
  ok(d.providers.aniworld.asked==='S1E9'&&d.providers.huhuto.asked==='S1E9'&&String(got.aniworld)==='1,9','debug job uses the same numbering: '+JSON.stringify({aw:d.providers.aniworld.asked,hu:d.providers.huhuto.asked,n:d.numbering}));
  process.exit()});
