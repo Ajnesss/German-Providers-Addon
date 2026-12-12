@@ -11,6 +11,7 @@
 // The plugin still reads the old layout, so on AniWorld nothing was found. This is added to the plugin's code only while
 // it still reads the old layout (".hosterSiteVideo"); once the plugin itself is updated for the new site, this is
 // no longer added. The old layout is still understood, in case AniWorld goes back.
+//   - an episode number past a season's end answers 404 instead of an empty page
 // Not changed: which episode is asked for (numbering, specials), the video host readers, German-only filtering.
 'use strict';
 
@@ -18,18 +19,29 @@ const PATCH = `
 ;(function () {
   search = function (q) {
     return __async(this, null, function* () {
-      var html = yield getText(BASE + "/suche?term=" + encodeURIComponent(q) + "&tab=shows", { headers: { Referer: BASE + "/suche" } });
+      var html = yield getText(BASE + "/suche?term=" + encodeURIComponent(q), { headers: { Referer: BASE + "/suche" } });
       var $ = load(html);
-      return all($, "a.show-cover").map(function (a) { return { link: a.attr("href"), title: clean($("img", a).attr("alt")) }; })
+      var shows = all($, "a.show-cover").map(function (a) { return { link: a.attr("href"), title: clean($("img", a).attr("alt")) }; })
         .filter(function (i) { return i.link && /^\\/anime\\/(?:stream\\/)?[^/]+$/.test(i.link); });
+      // films and OVAs of a series sit in its season 0; the search lists them as episode rows
+      // ("Mugen Train" / "Demon Slayer: Kimetsu no Yaiba · S0 · E1"). They are given the old search's form
+      // "<title> [Movie]: <series> Staffel 0 Episode <n>", which the film matching reads.
+      var films = all($, "a.search-row").map(function (a) {
+        var link = a.attr("href") || "", meta = clean($(".search-row__meta", a).text()), title = clean($(".search-row__title", a).text());
+        var m = meta.match(/^(.*?)\\s*\\u00B7\\s*S0\\s*\\u00B7\\s*E(\\d+)\\s*$/);
+        return m && /\\/staffel-0\\/episode-\\d+$/.test(link) ? { link: link, title: title.replace(/\\s*\\[[^\\]]*\\]\\s*$/, "") + " [Movie]: " + m[1] + " Staffel 0 Episode " + m[2] } : null;
+      }).filter(Boolean);
+      return shows.concat(films);
     });
   };
   episodePage = function (path) {
     return __async(this, null, function* () {
       var epUrl = BASE + path;
-      var $ = load(yield getText(epUrl));
-      var links = all($, "button[data-play-url]").map(function (b) { return { url: b.attr("data-play-url"), lang: b.attr("data-language-id") }; })
-        .filter(function (l) { return l.url && l.lang; });
+      // the new site answers an episode number past a season's end with 404 (the old one with an empty page); that
+      // must not end the look-up, because the season walk (absolute numbering: One Piece, Naruto) comes next
+      var $ = load(yield getText(epUrl).catch(function () { return ""; }));
+      var links = all($, "button[data-play-url]").map(function (b) { return { url: b.attr("data-play-url"), lang: b.attr("data-language-id"), host: b.attr("data-provider-name") }; })
+        .filter(function (l) { return l.url && l.lang && (!globalThis.__gpaKeepButton || globalThis.__gpaKeepButton(l.lang, l.host)); });
       if (!links.length) links = all($, ".hosterSiteVideo ul li").map(function (li) { return { url: li.attr("data-link-target"), lang: li.attr("data-lang-key") }; })
         .filter(function (l) { return l.url; });
       links.sort(function (x, y) { return (ORDER[x.lang] || 0) - (ORDER[y.lang] || 0); });

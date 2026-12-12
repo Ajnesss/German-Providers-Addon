@@ -19,7 +19,7 @@ const fs = require('fs');
 const path = require('path');
 
 // ---------- settings (environment variables) ----------
-const VERSION = '1.26.4';
+const VERSION = '1.26.5';
 const PORT = Number(process.env.PORT) || 7000;
 let TMDB_API_KEY = (process.env.TMDB_API_KEY || '').trim();
 // a copy on another server (e.g. Oracle) can get the key from the main one (Render) with the relay password
@@ -120,6 +120,8 @@ function loadPlugin(file) {
         code += require('./numbering-walk.js').PATCH;
     if (process.env.AW_FILMS !== '0' && code.includes('var BASE = "https://aniworld.to"') && /^function findMovie\(/m.test(code))
         code += require('./aniworld-films.js').PATCH;
+    // SerienStream/AniWorld: no requests for buttons whose answer would be thrown away (request-savers.js)
+    if (process.env.SAVERS !== '0') code = require('./request-savers.js').apply(code);
     // AniWorld's new site (Dec 2026): new addresses, search page and video-host buttons (aniworld-v2.js)
     if (process.env.AW_V2 !== '0' && require('./aniworld-v2.js').needed(code)) {
         code = require('./aniworld-v2.js').adapt(code) + require('./aniworld-v2.js').PATCH;
@@ -684,6 +686,9 @@ const DEMOTE = new RegExp(process.env.DEMOTE_HOSTS || 'supervideo|dropload|dr0ps
 const demoted = x => (DEMOTE.test(`${x.label || ''} ${x.stream.title} ${x.stream.name}`) ? 1 : 0);
 const GERMAN_ONLY = process.env.GERMAN_ONLY !== '0';            // German audio only: other languages and German-subtitle streams are never shown
 const KEEP_GERMAN_SUBS = process.env.GERMAN_SUBS === '1';       // set GERMAN_SUBS=1 to also show original audio with German subtitles
+// the plugins skip video-host buttons in languages that would be dropped here anyway (request-savers.js)
+globalThis.__gpaGermanOnly = GERMAN_ONLY && !KEEP_GERMAN_SUBS && process.env.SAVERS !== '0';
+globalThis.__gpaKeepButton = process.env.SAVERS !== '0' ? require('./request-savers.js').keepButton : null;
 const MAX_PER_HOST = Number(process.env.MAX_PER_HOST) || 2;        // streams kept per site + host + language
 // the real video address behind a stream (pass-through links carry it inside), without the changing ?token part
 function videoKey(st) {

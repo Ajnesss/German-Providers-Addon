@@ -184,6 +184,7 @@ function note(kind) {
     recent.push([Date.now(), kind, priority.getStore() === 'low' ? 'background' : 'viewer']);
     const cut = Date.now() - 48 * HOUR;
     while (recent.length && (recent[0][0] < cut || recent.length > 50000)) recent.shift();
+    saveSoon();
 }
 // what was sent to s.to in the last n minutes, by kind
 function sentWithin(min) {
@@ -404,6 +405,12 @@ async function send(url, opts, kind) {
 
     if (!loc) return r;
     const next = new URL(loc, url).href;
+    // a play link that points back to s.to: follow that once (a two-step redirect), never round and round. Each round
+    // was another request to s.to, up to 8 per video host button (added 12 Dec 2026)
+    if (kind === 'play' && isStoHost(new URL(next).host)) {
+        if ((opts._stoPlayHops || 0) >= 1) { st.served.loopsStopped = (st.served.loopsStopped || 0) + 1; return r; }
+        opts = Object.assign({}, opts, { _stoPlayHops: (opts._stoPlayHops || 0) + 1 });
+    }
     const toGet = r.status === 303 || ((r.status === 301 || r.status === 302) && String(opts.method || 'GET').toUpperCase() === 'POST');
     const hop = Object.assign({}, opts, { headers: noCookie(opts.headers, d), _hops: (opts._hops || 0) + 1 });
     delete hop._stoProbe;
@@ -419,7 +426,7 @@ function save() {
     try {
         fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
         const keep = [...links].filter(([, v]) => v.until > Date.now());
-        fs.writeFileSync(STATE_FILE, JSON.stringify({ v: 1, links: keep, events, lastGood: [...lastGood] }));
+        fs.writeFileSync(STATE_FILE, JSON.stringify({ v: 1, links: keep, events, lastGood: [...lastGood], recent: recent.slice(-20000), playAnswers }));
         st.saved = Date.now();
     } catch (e) {}
 }
@@ -433,6 +440,9 @@ function load() {
             links.set(key, v);
         }
         for (const e of s.events || []) events.push(e);
+        // the traffic record (last 48 hours) survives restarts and updates, so a busy night can still be looked at
+        for (const x of s.recent || []) if (Array.isArray(x) && Date.now() - x[0] < 48 * HOUR) recent.push(x);
+        for (const x of s.playAnswers || []) playAnswers.push(x);
         for (const [k, v] of s.lastGood || []) if (Date.now() - v.at < LAST_GOOD_MS) lastGood.set(k, v);
     } catch (e) {}
 }
