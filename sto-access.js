@@ -181,7 +181,7 @@ function pump() {
 function release() { st.active--; pump(); }
 
 function note(kind) {
-    recent.push([Date.now(), kind]);
+    recent.push([Date.now(), kind, priority.getStore() === 'low' ? 'background' : 'viewer']);
     const cut = Date.now() - 48 * HOUR;
     while (recent.length && (recent[0][0] < cut || recent.length > 50000)) recent.shift();
 }
@@ -190,6 +190,27 @@ function sentWithin(min) {
     const cut = Date.now() - min * MIN, out = { total: 0 };
     for (let i = recent.length - 1; i >= 0 && recent[i][0] >= cut; i--) { out.total++; out[recent[i][1]] = (out[recent[i][1]] || 0) + 1; }
     return out;
+}
+
+// Where s.to's traffic comes from (added 12 Dec 2026, after 1,547 requests in a day against ~160 normally): the last
+// 24 hours by hour and by origin (someone watching vs background work), and what the last play links answered
+// (status and where they pointed: a video host, or s.to itself). Video addresses and tokens are never kept.
+const playAnswers = [];
+function notePlay(status, loc) {
+    let to = '';
+    try { if (loc) { const u = new URL(loc); to = isStoHost(u.host) ? 's.to ' + u.pathname : u.host; } } catch (e) { to = '?'; }
+    playAnswers.push({ at: new Date().toISOString().slice(5, 19), status, to });
+    if (playAnswers.length > 30) playAnswers.shift();
+}
+function trafficReport() {
+    const now = Date.now(), perHour = new Array(24).fill(0), byOrigin = {};
+    for (const [t, kind, origin] of recent) {
+        if (now - t >= 24 * HOUR) continue;
+        perHour[23 - Math.floor((now - t) / HOUR)]++;
+        const k = `${origin || 'viewer'} ${kind}`;
+        byOrigin[k] = (byOrigin[k] || 0) + 1;
+    }
+    return { last24hByOrigin: byOrigin, perHourOldestFirst: perHour, lastPlayAnswers: playAnswers.slice(-15) };
 }
 
 // ---------- availability ----------
@@ -368,6 +389,7 @@ async function send(url, opts, kind) {
     d.trace({ url, route: 'node+login', status: r.status, ms: Date.now() - t, snippet: loc ? `-> ${loc}`.slice(0, 200) : undefined });
 
     if (kind === 'play') {
+        notePlay(r.status, loc && new URL(loc, url).href);
         const target = loc && new URL(loc, url).href;
         if (target && !isStoHost(new URL(target).host) && hasToken(url)) {
             links.set(keyOf(url), { loc: target, at: Date.now(), until: Date.now() + LINK_MS });
@@ -454,7 +476,7 @@ function availability(hours) {
 function status() {
     const label = { ok: 'working', check: "s.to is showing its human check to the server (login fine) - paused, retrying", unreachable: 's.to not reachable - retrying' }[st.state];
     return {
-        links: st.state, meaning: label, since: new Date(st.since).toISOString(),
+        links: st.state, meaning: label, since: new Date(st.since).toISOString(), traffic: trafficReport(),
         login: st.login, loginChecked: st.loginChecked ? new Date(st.loginChecked).toISOString() : null,
         nextRetry: st.state !== 'ok' && st.nextProbe ? new Date(st.nextProbe).toISOString() : null,
         lastWorkingLink: st.lastOk ? new Date(st.lastOk).toISOString() : null,

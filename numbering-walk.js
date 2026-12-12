@@ -61,7 +61,8 @@ function installSpecialFinder(sameTitle) {
         try { html = await getText(base + link + '/staffel-0'); } catch (e) { return null; }
         const esc = link.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         const rows = String(html).split(/<tr[\s>]/i).slice(1).map(r => {
-            const m = r.match(new RegExp('href="(' + esc + '/(?:staffel-0/episode-|filme/film-)\\d+)"'));
+            // a link (href="...") or, on AniWorld's new site, a clickable row (onclick="window.location='...'")
+            const m = r.match(new RegExp('(?:href="|window\\.location=\'?)(' + esc + '/(?:staffel-0/episode-|filme/film-)\\d+)[\'"]'));
             const text = r.split(/<\/tr>/i)[0].replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/&#0?39;|&apos;/g, "'").replace(/\s+/g, ' ')
                 .replace(/^\s*(Film|Folge)\s+\d+\s*/i, '').replace(/^\s*\d+\s+/, '');
             return m ? { path: m[1], text } : null;

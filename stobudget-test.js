@@ -26,5 +26,8 @@ site.listen(0, async () => {
   ok(hits + other.length <= 8, `in 5 minutes never more than 8 sent: ${hits + other.length}`);
   ok(burst.filter(x => x === 'refused').length >= 3 && burst.filter(x => x === 200).length >= 1 && Date.now() - t2 < 5000, `viewer requests beyond the ceiling are given up within seconds: ${JSON.stringify(burst)} in ${Date.now() - t2} ms`);
   ok(A.status().requestLimit.notSentBecauseOfLimit >= 3, 'shown on /sto/status: ' + JSON.stringify(A.status().requestLimit));
+  const tr = A.status().traffic, o = tr.last24hByOrigin;
+  ok(tr && (o['background series'] || 0) >= 3 && (o['viewer series'] || 0) >= 1 && tr.perHourOldestFirst.length === 24 && tr.perHourOldestFirst[23] === hits + other.length,
+    'traffic on /sto/status split by origin and hour: ' + JSON.stringify(o));
   process.exit();
 });

@@ -19,7 +19,7 @@ const fs = require('fs');
 const path = require('path');
 
 // ---------- settings (environment variables) ----------
-const VERSION = '1.26.3';
+const VERSION = '1.26.4';
 const PORT = Number(process.env.PORT) || 7000;
 let TMDB_API_KEY = (process.env.TMDB_API_KEY || '').trim();
 // a copy on another server (e.g. Oracle) can get the key from the main one (Render) with the relay password
@@ -120,6 +120,11 @@ function loadPlugin(file) {
         code += require('./numbering-walk.js').PATCH;
     if (process.env.AW_FILMS !== '0' && code.includes('var BASE = "https://aniworld.to"') && /^function findMovie\(/m.test(code))
         code += require('./aniworld-films.js').PATCH;
+    // AniWorld's new site (Dec 2026): new addresses, search page and video-host buttons (aniworld-v2.js)
+    if (process.env.AW_V2 !== '0' && require('./aniworld-v2.js').needed(code)) {
+        code = require('./aniworld-v2.js').adapt(code) + require('./aniworld-v2.js').PATCH;
+        code += `\n;try { module.exports.__gpaAniworldV2 = true; } catch (e) {}\n`;
+    }
     // let the SerienStream hand-off use the plugins' host readers (VOE, Dood, Filemoon, ...)
     if (/^function resolveEmbed\(/m.test(code)) code += '\n;try { module.exports.__resolveEmbed = resolveEmbed; } catch (e) {}\n';
     const m = new Module(file, module);
