@@ -20,12 +20,23 @@ const MAX_PAGES = Number(process.env.YT_MAX_PAGES) || 120;         // 50 videos 
 // is not needed: its films come straight from Netzkino (netzkino-v2.js).
 const FILM_CHANNELS = (process.env.YT_FILM_CHANNELS || 'UClyuw-OWE6taGFv0reZI6eQ:CiNENET,UCh4JH8axA_jUjB8YoRnm0cg:Moviedome,UCSKbHQcEk-42lL--03lbbIw:DEFA Filmwelt')
     .split(',').map(x => { const [id, ...n] = x.split(':'); return { id: id.trim(), title: n.join(':').trim() || id.trim() }; }).filter(c => /^UC/.test(c.id));
+// More film channels (added 13 Dec 2026, after checking on the server which of their films Select DE had no stream
+// for): distributors' own channels with licensed German films, playable in the UK. Their video titles start with the
+// film's title ("Tepepa | Action | Tomas Milian | ...", "Grün ist die Heide, 1951 | HeimatfilmeTV"), so here the
+// title has to be that first part exactly, not just appear somewhere: "Django" must not match "Django - Unersättlich
+// wie der Satan".
+const MORE_FILM_CHANNELS = (process.env.YT_MORE_FILM_CHANNELS || 'UCUVH79pnWVC6aL1_uAB3ylQ:Artflix,UCV8yejshmlsns86C-ZeO16Q:HeimatfilmeTV,UCOoN2oMOjSYbj8MqJqoG9Yw:Grjngo,UClVQAVNmaAZeEOXpOOe0OKw:wocomoMOVIES,UC4lbM0AqXtucqPY1ses71Sg:Kixi,UCt7yCkwowQaDTTU30Pdhf8Q:CinePlatz')
+    .split(',').map(x => { const [id, ...n] = x.split(':'); return { id: id.trim(), title: n.join(':').trim() || id.trim(), strict: true }; }).filter(c => /^UC/.test(c.id));
+const ALL_FILM_CHANNELS = FILM_CHANNELS.concat(MORE_FILM_CHANNELS.filter(c => !FILM_CHANNELS.some(f => f.id === c.id)));
+// the title part of a video title: everything before the first "|", " (" or ", <year>" (a title written in two
+// languages, "Im Rausch der Sinne / Fieras sin jaula", counts under each)
+const leadTitles = t => { const lead = String(t).split(/\s*\|\s*|\s+\(|,\s*(?:19|20)\d{2}\b|\s{2,}l\s+/)[0]; return [lead].concat(lead.split(/\s+\/\s+/)).map(norm).filter((x, i, a) => x && a.indexOf(x) === i); };
 const FILM_PAGES = Number(process.env.YT_FILM_PAGES) || 80;
 // Nuvio plays YouTube videos on the TV itself, so a video has to be allowed in the viewer's country. Many German
 // channels (TOGGO, ...) only allow Germany/Austria/Switzerland: those are left out for a viewer elsewhere.
 const REGION = (process.env.YT_REGION || 'GB').toUpperCase();
 const OFFICIAL = /deutsch|offiziell|german|toggo|kika|super ?rtl|nick(elodeon)? (de|deutschland)|disney (junior|channel) (de|deutschland)/i;
-const NOT_EPISODE = /trailer|teaser|clip|ausschnitt|#shorts|\bshorts\b|making.?of|best of|zusammenschnitt|compilation|marathon|\b\d+\s*(stunden?|std)\b|eine stunde|\b\d+\s*min(uten)?\b|folgen am st(ü|ue)ck/i;
+const NOT_EPISODE = /trailer|teaser|clip|ausschnitt|#shorts|\bshorts\b|making.?of|h(ö|oe)rspiel|h(ö|oe)rprobe|h(ö|oe)rbuch|tv spot|best of|zusammenschnitt|compilation|marathon|\b\d+\s*(stunden?|std)\b|eine stunde|\b\d+\s*min(uten)?\b|folgen am st(ü|ue)ck/i;
 
 const fetchJson = async url => {
     // straight from this server: the key is bound to its address
@@ -160,12 +171,13 @@ async function filmStreams(tmdbId) {
     const year = String(d.release_date || '').slice(0, 4);
     const yearOk = t => { const ys = String(t).match(/\b(19|20)\d{2}\b/g); return !year || !ys || ys.some(y => Math.abs(+y - +year) <= 1); };
     const out = [];
-    for (const ch of FILM_CHANNELS) {
+    for (const ch of ALL_FILM_CHANNELS) {
         const list = await uploads(ch.id, FILM_PAGES).catch(e => { console.error(`[YouTube] ${ch.title}: ${e.message}`); return []; });
+        const named = ch.strict ? (x => { const lead = leadTitles(x.title); return names.some(n => lead.includes(norm(n))); }) : (x => names.some(n => has(x.title, n)));
         const v = list.filter(x => x.licensed && playableHere(x) && x.sec >= 45 * 60 && !NOT_EPISODE.test(x.title) && yearOk(x.title)
-                && names.some(n => has(x.title, n)) && (!rt || Math.abs(x.sec - rt) <= Math.max(12 * 60, rt * 0.15)))
+                && named(x) && (!rt || Math.abs(x.sec - rt) <= Math.max(12 * 60, rt * 0.15)))
             .sort((a, b) => Math.abs(a.sec - rt) - Math.abs(b.sec - rt))[0];
-        if (v) out.push({ name: `YouTube · Deutsch · ${ch.title}`, title: v.title, ytId: v.id, quality: 'auto' });
+        if (v) out.push({ name: `YouTube · Deutsch · ${ch.title}`, title: v.title, ytId: v.id, quality: 'auto', sec: v.sec });
     }
     return out;
 }
@@ -185,7 +197,7 @@ async function getStreams(tmdbId, type, season, episode) {
         const runtime = ep.runtime || (show.episode_run_time || [])[0] || 0;
         const v = pick(await uploads(ch.id), ep.name, runtime, names);
         if (!v) return [];
-        return [{ name: `YouTube · Deutsch · ${ch.title.split(/\s+[-|–]\s+/)[0]}`, title: v.title, ytId: v.id, quality: 'auto' }];
+        return [{ name: `YouTube · Deutsch · ${ch.title.split(/\s+[-|–]\s+/)[0]}`, title: v.title, ytId: v.id, quality: 'auto', sec: v.sec }];
     } catch (e) {
         console.error(`[YouTube] ${e.message}`);
         return [];
@@ -193,7 +205,7 @@ async function getStreams(tmdbId, type, season, episode) {
 }
 
 // load the film channels' lists in the background, so the first film request doesn't wait for them (once a day)
-async function warm() { for (const ch of FILM_CHANNELS) await uploads(ch.id, FILM_PAGES).catch(e => console.error(`[YouTube] ${ch.title}: ${e.message}`)); }
+async function warm() { for (const ch of ALL_FILM_CHANNELS) await uploads(ch.id, FILM_PAGES).catch(e => console.error(`[YouTube] ${ch.title}: ${e.message}`)); }
 
 // ---------- checks run on the server itself (shown at /monitor; no other site is asked) ----------
 // Episodes and films YouTube should (or may) supply: what was found, with the video's title and length, so a
@@ -206,7 +218,7 @@ async function selfCheck(toTmdb, list) {
             const tmdbId = await toTmdb(imdb, type);
             if (!tmdbId) { out.push(`${label}: no TMDB id`); continue; }
             const st = await getStreams(tmdbId, type, s, e);
-            out.push(`${label}: ${st.length ? st.map(x => `${x.title} (${x.ytId})`).join(' + ') : 'nothing' + (s ? ' | ' + await explain(tmdbId, s, e).catch(err => 'why: ' + err.message) : '')}`);
+            out.push(`${label}: ${st.length ? st.map(x => `${x.title} [${Math.round((x.sec || 0) / 60)}m] (${x.ytId}${x.name ? ', ' + x.name.replace('YouTube · Deutsch · ', '') : ''})`).join(' + ') : 'nothing' + (s ? ' | ' + await explain(tmdbId, s, e).catch(err => 'why: ' + err.message) : '')}`);
         } catch (err) { out.push(`${label}: error ${err.message}`); }
     }
     return out;
@@ -257,4 +269,4 @@ async function evaluateChannels(list) {
     return out;
 }
 
-module.exports = { getStreams, pick, seconds, norm, has, playableHere, warm, sameName, selfCheck, evaluateChannels };
+module.exports = { leadTitles, getStreams, pick, seconds, norm, has, playableHere, warm, sameName, selfCheck, evaluateChannels };

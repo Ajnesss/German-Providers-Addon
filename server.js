@@ -19,7 +19,7 @@ const fs = require('fs');
 const path = require('path');
 
 // ---------- settings (environment variables) ----------
-const VERSION = '1.26.9';
+const VERSION = '1.26.10';
 const PORT = Number(process.env.PORT) || 7000;
 let TMDB_API_KEY = (process.env.TMDB_API_KEY || '').trim();
 // a copy on another server (e.g. Oracle) can get the key from the main one (Render) with the relay password
@@ -578,7 +578,13 @@ const YT_CHECK_LIST = [
     ['Derrick S5E3', 'tt0070981', 5, 3],
     ['Peppa Wutz S1E1', 'tt0426769', 1, 1], ['Peppa Wutz S1E2', 'tt0426769', 1, 2], ['Peppa Wutz S1E5', 'tt0426769', 1, 5], ['Peppa Wutz S2E5', 'tt0426769', 2, 5], ['Peppa Wutz S3E1', 'tt0426769', 3, 1], ['Peppa Wutz S6E1', 'tt0426769', 6, 1],
     ['Benjamin Blümchen S1E1', 'tt0497288', 1, 1], ['Benjamin Blümchen S1E3', 'tt0497288', 1, 3], ['Benjamin Blümchen S1E10', 'tt0497288', 1, 10], ['Benjamin Blümchen S2E1', 'tt0497288', 2, 1],
-    ['Biene Maja 1975 S1E1', 'tt0133295', 1, 1], ['Biene Maja 1975 S1E2', 'tt0133295', 1, 2], ['Biene Maja 2012 S1E1', 'tt2724814', 1, 1], ['Biene Maja 2012 S1E2', 'tt2724814', 1, 2],
+    ['Biene Maja 1975 S1E1', 'tt0133295', 1, 1], ['Biene Maja 2012 S1E1', 'tt2724814', 1, 1],
+    // films the added film channels should supply (none had a stream in Select DE on 13 Dec 2026), and "Django" (1966),
+    // which must not take Grjngo's "Django - Unersättlich wie der Satan"
+    ['Film Tepepa (Grjngo)', 'tt0063679'], ['Film Django Shoots First (Grjngo)', 'tt0061582'], ['Film Grün ist die Heide 1951 (Heimatfilme)', 'tt0043605'],
+    ['Film Im weißen Rößl 1952 (Heimatfilme)', 'tt0044743'], ['Film Charlie Chan in Egypt (Artflix)', 'tt0026197'], ['Film Things to Come (Artflix)', 'tt0028358'],
+    ['Film Kiss Tomorrow Goodbye (Artflix)', 'tt0042648'], ['Film Sohnemänner (wocomo)', 'tt2059282'], ['Film Two Tails (Kixi)', 'tt7403570'],
+    ['Film Spasmo (CinePlatz)', 'tt0072196'], ['Film Django 1966 (must not be Grjngo)', 'tt0060315'],
 ];
 const YT_CANDIDATES = (process.env.YT_CANDIDATES || 'UCV8yejshmlsns86C-ZeO16Q:Heimatfilme,UC0Y6o6PYxKpxYL2puzvEVVg:Filme für Dich,UClVQAVNmaAZeEOXpOOe0OKw:wocomoMOVIES,UCUVH79pnWVC6aL1_uAB3ylQ:Artflix - Filmklassiker,UCOoN2oMOjSYbj8MqJqoG9Yw:Grjngo - Westernfilme,UC4lbM0AqXtucqPY1ses71Sg:Kixi - Familienfilme,UCSTlH3dDtCBT94sjO2MTyww:Barbie Deutsch,UC2MtVsxZ4v7mnC7W_WHeR4w:NEORA,UCVcwTyQIBRqZ5e_wm6Ph7cw:KinoReflexion,UCFOSAYaXLPMdruA2oUpo0yg:Filmalarm,UCZJ6YfaiyPINSInT6i7VzaQ:FFF Kino,UCt7yCkwowQaDTTU30Pdhf8Q:CinePlatz,UCz96-K7zJLxrye1iKPz6E_A:Boxoffice,UCYZyOUfuvcnLcXCtOcvLHug:AUX Film Production')
     .split(',').map(x => { const [id, ...n] = x.split(':'); return { id: id.trim(), title: n.join(':').trim() }; }).filter(c => /^UC/.test(c.id));
@@ -586,7 +592,7 @@ const youtubeCheck = { ranAt: null, episodes: [], candidates: [] };
 async function youtubeChecks() {
     const yt = require('./youtube.js');
     youtubeCheck.episodes = await yt.selfCheck(toTmdb, YT_CHECK_LIST);
-    youtubeCheck.candidates = await yt.evaluateChannels(YT_CANDIDATES);
+    if (process.env.YT_CANDIDATES) youtubeCheck.candidates = await yt.evaluateChannels(YT_CANDIDATES);   // only on request now (evaluated 13 Dec 2026)
     youtubeCheck.ranAt = new Date().toISOString();
     log(`youtube check: ${youtubeCheck.episodes.filter(x => !/: nothing( |$)|: error|no TMDB/.test(x)).length} of ${youtubeCheck.episodes.length} found`);
 }
