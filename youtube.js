@@ -197,10 +197,38 @@ async function selfCheck(toTmdb, list) {
             const tmdbId = await toTmdb(imdb, type);
             if (!tmdbId) { out.push(`${label}: no TMDB id`); continue; }
             const st = await getStreams(tmdbId, type, s, e);
-            out.push(`${label}: ${st.length ? st.map(x => `${x.title} (${x.ytId})`).join(' + ') : 'nothing'}`);
+            out.push(`${label}: ${st.length ? st.map(x => `${x.title} (${x.ytId})`).join(' + ') : 'nothing' + (s ? ' | ' + await explain(tmdbId, s, e).catch(err => 'why: ' + err.message) : '')}`);
         } catch (err) { out.push(`${label}: error ${err.message}`); }
     }
     return out;
+}
+// Why an episode found nothing: the channel picked, how many uploads it has, TMDB's episode name and length, and the
+// uploads sharing the most words with that name, each with the rule that left it out (added 13 Dec 2026, diagnostics
+// only; it reads the same cached lists, so it costs no extra YouTube quota once the episode itself was looked up).
+async function explain(tmdbId, season, episode) {
+    const show = await tmdb(`tv/${tmdbId}?language=de-DE`);
+    const ep = await tmdb(`tv/${tmdbId}/season/${season}/episode/${episode}?language=de-DE`).catch(() => null);
+    if (!ep) return 'why: TMDB has no such episode';
+    if (generic(ep.name)) return `why: TMDB name is generic ("${ep.name}")`;
+    const names = [show.name, show.original_name].filter((n, i, a) => n && a.indexOf(n) === i);
+    const ch = await channelFor(names);
+    if (!ch) return `why: no official channel for ${names.join(' / ')}`;
+    const list = await uploads(ch.id);
+    const runtime = ep.runtime || (show.episode_run_time || [])[0] || 0;
+    const rt = runtime * 60;
+    const showWords = new Set(names.flatMap(n => norm(n).split(' ')));
+    const words = norm(ep.name).split(' ').filter(w => w.length > 2 && !showWords.has(w));
+    const score = v => words.filter(w => (' ' + norm(v.title) + ' ').includes(w)).length;
+    const near = list.map(v => [score(v), v]).filter(x => x[0] > 0).sort((a, b) => b[0] - a[0] || a[1].sec - b[1].sec).slice(0, 5).map(([, v]) => {
+        const why = [];
+        if (NOT_EPISODE.test(v.title)) why.push('bundle/clip word');
+        if (rt && !(v.sec >= rt * 0.6 && v.sec <= (rt < 600 ? rt * 1.6 + 120 : Math.max(rt * 2.2, rt + 15 * 60)))) why.push('length');
+        if (!playableHere(v)) why.push('blocked in ' + REGION);
+        if (!has(v.title, ep.name)) why.push('name');
+        return `"${v.title}" ${Math.round(v.sec / 60)}m${why.length ? ' [' + why.join(',') + ']' : ''}`;
+    });
+    const singles = list.filter(v => (!rt || v.sec <= rt * 1.6 + 120) && v.sec >= 120 && !NOT_EPISODE.test(v.title)).slice(0, 4).map(v => `"${v.title}" ${Math.round(v.sec / 60)}m`);
+    return `why: channel "${ch.title}" (${list.length} uploads read); TMDB "${ep.name}" ${runtime}m; nearest: ${near.join('; ') || 'none share a word'}; sample short uploads: ${singles.join('; ') || 'none'}`;
 }
 // Candidate film channels (not used for streams): how many full-length uploads each has, how many of those YouTube
 // marks as licensed content (uploaded by the rights holder's own content-partner channel), and how many of those can

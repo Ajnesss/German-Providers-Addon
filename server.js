@@ -19,7 +19,7 @@ const fs = require('fs');
 const path = require('path');
 
 // ---------- settings (environment variables) ----------
-const VERSION = '1.26.7';
+const VERSION = '1.26.8';
 const PORT = Number(process.env.PORT) || 7000;
 let TMDB_API_KEY = (process.env.TMDB_API_KEY || '').trim();
 // a copy on another server (e.g. Oracle) can get the key from the main one (Render) with the relay password
@@ -588,7 +588,7 @@ async function youtubeChecks() {
     youtubeCheck.episodes = await yt.selfCheck(toTmdb, YT_CHECK_LIST);
     youtubeCheck.candidates = await yt.evaluateChannels(YT_CANDIDATES);
     youtubeCheck.ranAt = new Date().toISOString();
-    log(`youtube check: ${youtubeCheck.episodes.filter(x => !/: nothing$|error|no TMDB/.test(x)).length} of ${youtubeCheck.episodes.length} found`);
+    log(`youtube check: ${youtubeCheck.episodes.filter(x => !/: nothing( |$)|: error|no TMDB/.test(x)).length} of ${youtubeCheck.episodes.length} found`);
 }
 
 function monitor() {

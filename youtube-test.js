@@ -11,7 +11,7 @@ const CH={ // channel id -> uploads [title, seconds]
  UCderrick:[['Derrick - Folge 47 - Tod am Bahngleis',3540],['Derrick - Doppelfolge: Tod am Bahngleis',7080]],
 };
 const shows={1:{name:'Peppa Wutz',original_name:'Peppa Pig',episode_run_time:[5]},2:{name:'Benjamin Blümchen',original_name:'Benjamin Blümchen',episode_run_time:[25]},3:{name:'Derrick',original_name:'Derrick',episode_run_time:[60]}};
-const eps={'1/1/1':'Matschepfützen','1/1/2':'Seifenblasen','2/1/1':'Benjamin als Taxifahrer','2/1/2':'Benjamin als Feuerwehrmann','3/5/3':'Tod am Bahngleis'};
+const eps={'1/1/3':'Beste Freunde','1/1/1':'Matschepfützen','1/1/2':'Seifenblasen','2/1/1':'Benjamin als Taxifahrer','2/1/2':'Benjamin als Feuerwehrmann','3/5/3':'Tod am Bahngleis'};
 const channelSearch={'Peppa Wutz Deutsch':[],'Peppa Pig Deutsch':[['UCpeppa','Peppa Pig Deutsch - Offizieller Kanal'],['UCx','Peppa Pig Fan Videos']],
  'Benjamin Blümchen Deutsch':[['UCfan','Benjamin Blümchen'],['UCbenni','Benjamin Blümchen TV']],'Derrick Deutsch':[['UCderrick','Derrick - Die Kultserie Deutsch']]};
 const channelInfo={UCbenni:{country:'DE',subs:254000},UCfan:{country:'DE',subs:900}};
@@ -39,5 +39,7 @@ const yt=require(D+'/youtube.js');
  ok(yt.sameName('Benjamin Blümchen TV','Benjamin Blümchen')&&yt.sameName('Die Biene Maja','Biene Maja')&&!yt.sameName('Benjamin Blümchen Fan Club','Benjamin Blümchen'),'channel name rules: "<series> TV" and an article in front count, other additions do not');
  const p=yt.pick([{title:'Folge X – Tod am Bahngleis',sec:7080,allowed:null},{title:'Tod am Bahngleis (3 Folgen)',sec:3*3540,allowed:null}],'Tod am Bahngleis',60);
  ok(p&&p.sec===7080,'normal-length episodes: a double episode still counts, three episodes in one video do not');
+ const why=await yt.selfCheck(async()=>1,[['Peppa S1E3',null,1,3]]);
+ ok(/nothing \| why: channel "Peppa Pig Deutsch - Offizieller Kanal" \(5 uploads read\); TMDB "Beste Freunde" 5m/.test(why[0]),'a miss explains itself (channel, uploads read, TMDB name and length): '+why[0]);
  process.exit(process.exitCode||0);
 })();
