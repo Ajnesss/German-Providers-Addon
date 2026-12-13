@@ -19,7 +19,7 @@ const fs = require('fs');
 const path = require('path');
 
 // ---------- settings (environment variables) ----------
-const VERSION = '1.26.6';
+const VERSION = '1.26.7';
 const PORT = Number(process.env.PORT) || 7000;
 let TMDB_API_KEY = (process.env.TMDB_API_KEY || '').trim();
 // a copy on another server (e.g. Oracle) can get the key from the main one (Render) with the relay password
@@ -572,6 +572,25 @@ function noteProvider(id, n, ms, err) {
     if (n > 0) { s.withStreams++; s.lastHit = new Date().toISOString(); s.sinceHit = 0; } else s.sinceHit++;
     if (err) { s.errors++; s.lastError = `${new Date().toISOString().slice(0, 16)} ${String(err).slice(0, 80)}`; }
 }
+// YouTube: episodes and films it should supply (children's series, a known working case), and candidate film channels
+// for the film list (evaluated, not used). Run once, five minutes after a start.
+const YT_CHECK_LIST = [
+    ['Derrick S5E3', 'tt0070981', 5, 3],
+    ['Peppa Wutz S1E1', 'tt0426769', 1, 1], ['Peppa Wutz S1E2', 'tt0426769', 1, 2], ['Peppa Wutz S1E5', 'tt0426769', 1, 5], ['Peppa Wutz S2E5', 'tt0426769', 2, 5], ['Peppa Wutz S3E1', 'tt0426769', 3, 1], ['Peppa Wutz S6E1', 'tt0426769', 6, 1],
+    ['Benjamin Blümchen S1E1', 'tt0497288', 1, 1], ['Benjamin Blümchen S1E3', 'tt0497288', 1, 3], ['Benjamin Blümchen S1E10', 'tt0497288', 1, 10], ['Benjamin Blümchen S2E1', 'tt0497288', 2, 1],
+    ['Biene Maja 1975 S1E1', 'tt0133295', 1, 1], ['Biene Maja 1975 S1E2', 'tt0133295', 1, 2], ['Biene Maja 2012 S1E1', 'tt2724814', 1, 1], ['Biene Maja 2012 S1E2', 'tt2724814', 1, 2],
+];
+const YT_CANDIDATES = (process.env.YT_CANDIDATES || 'UCV8yejshmlsns86C-ZeO16Q:Heimatfilme,UC0Y6o6PYxKpxYL2puzvEVVg:Filme für Dich,UClVQAVNmaAZeEOXpOOe0OKw:wocomoMOVIES,UCUVH79pnWVC6aL1_uAB3ylQ:Artflix - Filmklassiker,UCOoN2oMOjSYbj8MqJqoG9Yw:Grjngo - Westernfilme,UC4lbM0AqXtucqPY1ses71Sg:Kixi - Familienfilme,UCSTlH3dDtCBT94sjO2MTyww:Barbie Deutsch,UC2MtVsxZ4v7mnC7W_WHeR4w:NEORA,UCVcwTyQIBRqZ5e_wm6Ph7cw:KinoReflexion,UCFOSAYaXLPMdruA2oUpo0yg:Filmalarm,UCZJ6YfaiyPINSInT6i7VzaQ:FFF Kino,UCt7yCkwowQaDTTU30Pdhf8Q:CinePlatz,UCz96-K7zJLxrye1iKPz6E_A:Boxoffice,UCYZyOUfuvcnLcXCtOcvLHug:AUX Film Production')
+    .split(',').map(x => { const [id, ...n] = x.split(':'); return { id: id.trim(), title: n.join(':').trim() }; }).filter(c => /^UC/.test(c.id));
+const youtubeCheck = { ranAt: null, episodes: [], candidates: [] };
+async function youtubeChecks() {
+    const yt = require('./youtube.js');
+    youtubeCheck.episodes = await yt.selfCheck(toTmdb, YT_CHECK_LIST);
+    youtubeCheck.candidates = await yt.evaluateChannels(YT_CANDIDATES);
+    youtubeCheck.ranAt = new Date().toISOString();
+    log(`youtube check: ${youtubeCheck.episodes.filter(x => !/: nothing$|error|no TMDB/.test(x)).length} of ${youtubeCheck.episodes.length} found`);
+}
+
 function monitor() {
     const os = require('os');
     let disk = null;
@@ -585,6 +604,7 @@ function monitor() {
     }]));
     return {
         version: VERSION, upSince: new Date(Date.now() - process.uptime() * 1000).toISOString(),
+        youtubeCheck,
         server: { memoryMB: Math.round(mem.rss / 1048576), heapMB: Math.round(mem.heapUsed / 1048576), systemFreeMB: Math.round(os.freemem() / 1048576), load: os.loadavg().map(x => +x.toFixed(2)), cpus: os.cpus().length, disk },
         warp: net.warpOn(), relay: (() => { const u = passthrough.usage(); return { usedMBSinceStart: u.usedMB, capGB: u.capGB, backoff: u.backoff }; })(),
         streamChecks: verifyStats, rightContent: identity.summary(), streamHealth: (() => { const h = health.summary(); return { tracked: h.tracked, working: h.working, failing: h.failingNow, hidden: h.hiddenNow.length }; })(),
@@ -1572,6 +1592,8 @@ if (require.main === module) {
     require('./backup.js').schedule(log);
     // YouTube film channels: fetch their lists after the start and then once a day
     if (!SKIP.includes('youtube')) { const w = () => require('./youtube.js').warm().catch(() => {}); setTimeout(w, 3 * 60000).unref(); setInterval(w, 24 * 3600 * 1000).unref(); }
+    // YouTube checks on the server itself, shown at /monitor (YouTube only: no other site is asked)
+    if (!SKIP.includes('youtube') && process.env.YT_CHECK !== '0') setTimeout(() => youtubeChecks().catch(e => log(`youtube check: ${e.message}`)), 5 * 60000).unref();
     if (AUTO_UPDATE) { update(); setInterval(update, UPDATE_HOURS * 3600000).unref(); }
 }
 

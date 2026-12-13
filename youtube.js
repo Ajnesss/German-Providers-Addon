@@ -14,7 +14,8 @@
 // in a public repository; YT_API_KEY overrides it
 const KEY = (process.env.YT_API_KEY || 'AIzaSyBMufKaUnMoKQbd9j4Lj3DeEvLMe7caUBU').trim();
 const API = process.env.YT_API || 'https://www.googleapis.com/youtube/v3';
-const MAX_PAGES = Number(process.env.YT_MAX_PAGES) || 30;          // 50 videos per page
+// big children's channels (Peppa Pig Deutsch: ~10,000 uploads) keep their single episodes far back in the list
+const MAX_PAGES = Number(process.env.YT_MAX_PAGES) || 120;         // 50 videos per page
 // channels with licensed full German films (YouTube marks their films as licensed content). Netzkino's own channel
 // is not needed: its films come straight from Netzkino (netzkino-v2.js).
 const FILM_CHANNELS = (process.env.YT_FILM_CHANNELS || 'UClyuw-OWE6taGFv0reZI6eQ:CiNENET,UCh4JH8axA_jUjB8YoRnm0cg:Moviedome,UCSKbHQcEk-42lL--03lbbIw:DEFA Filmwelt')
@@ -50,14 +51,33 @@ const has = (hay, needle) => (' ' + norm(hay) + ' ').includes(' ' + norm(needle)
 const seconds = iso => { const m = String(iso || '').match(/P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/) || []; return ((+m[1] || 0) * 24 + (+m[2] || 0)) * 3600 + (+m[3] || 0) * 60 + (+m[4] || 0); };
 const generic = name => !name || /^(folge|episode|teil)\s*\d+$/i.test(name.trim());
 
-// the series' official German channel, or null (remembered for a week either way)
+// the series' official German channel, or null (remembered for a week either way). Two kinds count:
+//   - a channel named after the series (German or original title) that calls itself German/official
+//     ("Peppa Pig Deutsch - Offizieller Kanal", "Chuggington Deutsch - Offizieller Kanal von TOGGO")
+//   - a channel whose name IS the series name, at most with "TV"/"Kanal"/"Official" ("Benjamin Blümchen TV"), if
+//     YouTube lists it as German (country DE/AT/CH or German as its language) and it has at least 50,000
+//     subscribers, so a fan channel with the same name doesn't count (added 13 Dec 2026)
+const SUFFIX = /\b(tv|kanal|channel|offiziell|offizieller|official|deutsch|german|de)\b/g;
+const bareName = t => norm(t).replace(SUFFIX, ' ').replace(/\s+/g, ' ').trim();
+const ARTICLE = /^(die|der|das) /;
+const sameName = (title, name) => { const a = bareName(title), b = bareName(name); return !!a && (a === b || a.replace(ARTICLE, '') === b.replace(ARTICLE, '')); };
 async function channelFor(names) {
-    return cached(`ch:${names.map(norm).join('|')}`, 7 * DAY, async () => {
+    return cached(`ch2:${names.map(norm).join('|')}`, 7 * DAY, async () => {
         for (const name of names) {
             const d = await fetchJson(`${API}/search?part=snippet&type=channel&maxResults=10&regionCode=DE&relevanceLanguage=de&q=${encodeURIComponent(name + ' Deutsch')}&key=${KEY}`);
-            const hit = (d.items || []).map(i => ({ id: i.id && i.id.channelId, title: (i.snippet || {}).channelTitle || (i.snippet || {}).title || '' }))
-                .find(c => c.id && has(c.title, name) && OFFICIAL.test(c.title));
+            const found = (d.items || []).map(i => ({ id: i.id && i.id.channelId, title: (i.snippet || {}).channelTitle || (i.snippet || {}).title || '' })).filter(c => c.id);
+            const hit = found.find(c => has(c.title, name) && OFFICIAL.test(c.title));
             if (hit) return hit;
+            const same = found.filter(c => sameName(c.title, name));
+            if (same.length) {
+                const info = await fetchJson(`${API}/channels?part=snippet,statistics&id=${same.map(c => c.id).join(',')}&key=${KEY}`);
+                const ok = (info.items || []).find(c => {
+                    const sn = c.snippet || {}, st = c.statistics || {};
+                    const german = /^(DE|AT|CH)$/.test(sn.country || '') || /^de/i.test(sn.defaultLanguage || '');
+                    return german && Number(st.subscriberCount || 0) >= 50000;
+                });
+                if (ok) return { id: ok.id, title: (ok.snippet || {}).title || same[0].title };
+            }
         }
         return null;
     });
@@ -104,10 +124,20 @@ async function tmdb(path) {
 }
 
 const playableHere = v => (!v.allowed || v.allowed.includes(REGION)) && !(v.blocked || []).includes(REGION);
-function pick(videos, epName, runtimeMin) {
+// One episode: the video's title carries the episode's German title and its length is that of one episode (a double
+// episode is allowed for normal-length episodes). Short children's episodes (Peppa Wutz: 5 minutes) are often uploaded
+// in 30-minute to 3-hour bundles titled after one of them; those are left out, since the episode could be anywhere in
+// them (changed 13 Dec 2026; before, anything up to 30 minutes counted).
+// The episode title may also be matched without the series name in front ("Benjamin Blümchen als Taxifahrer" for
+// TMDB's "Benjamin als Taxifahrer" or "Als Taxifahrer"), if at least two distinctive words remain.
+function pick(videos, epName, runtimeMin, showNames = []) {
     const rt = (runtimeMin || 0) * 60;
-    const fits = v => !rt || (v.sec >= rt * 0.6 && v.sec <= Math.max(rt * 2.5, 30 * 60));
-    return videos.filter(v => has(v.title, epName) && !NOT_EPISODE.test(v.title) && fits(v) && playableHere(v))
+    const fits = v => !rt || (v.sec >= rt * 0.6 && v.sec <= (rt < 600 ? rt * 1.6 + 120 : Math.max(rt * 2.2, rt + 15 * 60)));
+    const showWords = new Set(showNames.flatMap(n => norm(n).split(' ')));
+    const core = norm(epName).split(' ').filter(w => !showWords.has(w)).join(' ');
+    const coreOk = core && core !== norm(epName) && core.split(' ').filter(w => w.length > 2).length >= 2;
+    const named = v => has(v.title, epName) || (coreOk && has(v.title, core) && showNames.some(n => has(v.title, n.split(' ')[0])));
+    return videos.filter(v => named(v) && !NOT_EPISODE.test(v.title) && fits(v) && playableHere(v))
         .sort((a, b) => a.sec - b.sec)[0] || null;
 }
 
@@ -144,7 +174,7 @@ async function getStreams(tmdbId, type, season, episode) {
         const ch = await channelFor(names);
         if (!ch) return [];
         const runtime = ep.runtime || (show.episode_run_time || [])[0] || 0;
-        const v = pick(await uploads(ch.id), ep.name, runtime);
+        const v = pick(await uploads(ch.id), ep.name, runtime, names);
         if (!v) return [];
         return [{ name: `YouTube · Deutsch · ${ch.title.split(/\s+[-|–]\s+/)[0]}`, title: v.title, ytId: v.id, quality: 'auto' }];
     } catch (e) {
@@ -156,4 +186,38 @@ async function getStreams(tmdbId, type, season, episode) {
 // load the film channels' lists in the background, so the first film request doesn't wait for them (once a day)
 async function warm() { for (const ch of FILM_CHANNELS) await uploads(ch.id, FILM_PAGES).catch(e => console.error(`[YouTube] ${ch.title}: ${e.message}`)); }
 
-module.exports = { getStreams, pick, seconds, norm, has, playableHere, warm };
+// ---------- checks run on the server itself (shown at /monitor; no other site is asked) ----------
+// Episodes and films YouTube should (or may) supply: what was found, with the video's title and length, so a
+// wrong match is visible at a glance.
+async function selfCheck(toTmdb, list) {
+    const out = [];
+    for (const [label, imdb, s, e] of list) {
+        try {
+            const type = s ? 'tv' : 'movie';
+            const tmdbId = await toTmdb(imdb, type);
+            if (!tmdbId) { out.push(`${label}: no TMDB id`); continue; }
+            const st = await getStreams(tmdbId, type, s, e);
+            out.push(`${label}: ${st.length ? st.map(x => `${x.title} (${x.ytId})`).join(' + ') : 'nothing'}`);
+        } catch (err) { out.push(`${label}: error ${err.message}`); }
+    }
+    return out;
+}
+// Candidate film channels (not used for streams): how many full-length uploads each has, how many of those YouTube
+// marks as licensed content (uploaded by the rights holder's own content-partner channel), and how many of those can
+// be played in the viewer's country. Only channels where the licensed films are the rule are worth adding.
+async function evaluateChannels(list) {
+    const out = [];
+    for (const { id, title } of list) {
+        try {
+            const v = await uploads(id, 40);
+            const long = v.filter(x => x.sec >= 45 * 60 && !NOT_EPISODE.test(x.title));
+            const lic = long.filter(x => x.licensed);
+            const here = lic.filter(playableHere);
+            out.push({ channel: title, id, uploads: v.length, fullLength: long.length, licensed: lic.length, playableInViewerCountry: here.length,
+                examples: here.slice(0, 40).map(x => `${x.title} [${Math.round(x.sec / 60)} min]`) });
+        } catch (err) { out.push({ channel: title, id, error: err.message }); }
+    }
+    return out;
+}
+
+module.exports = { getStreams, pick, seconds, norm, has, playableHere, warm, sameName, selfCheck, evaluateChannels };
