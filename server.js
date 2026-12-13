@@ -19,7 +19,7 @@ const fs = require('fs');
 const path = require('path');
 
 // ---------- settings (environment variables) ----------
-const VERSION = '1.26.8';
+const VERSION = '1.26.9';
 const PORT = Number(process.env.PORT) || 7000;
 let TMDB_API_KEY = (process.env.TMDB_API_KEY || '').trim();
 // a copy on another server (e.g. Oracle) can get the key from the main one (Render) with the relay password

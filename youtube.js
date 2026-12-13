@@ -62,24 +62,33 @@ const bareName = t => norm(t).replace(SUFFIX, ' ').replace(/\s+/g, ' ').trim();
 const ARTICLE = /^(die|der|das) /;
 const sameName = (title, name) => { const a = bareName(title), b = bareName(name); return !!a && (a === b || a.replace(ARTICLE, '') === b.replace(ARTICLE, '')); };
 async function channelFor(names) {
-    return cached(`ch2:${names.map(norm).join('|')}`, 7 * DAY, async () => {
+    return cached(`ch3:${names.map(norm).join('|')}`, 7 * DAY, async () => {
+        // every channel found under either name that qualifies by its name; then YouTube's own figures decide
+        const cands = new Map();
         for (const name of names) {
             const d = await fetchJson(`${API}/search?part=snippet&type=channel&maxResults=10&regionCode=DE&relevanceLanguage=de&q=${encodeURIComponent(name + ' Deutsch')}&key=${KEY}`);
-            const found = (d.items || []).map(i => ({ id: i.id && i.id.channelId, title: (i.snippet || {}).channelTitle || (i.snippet || {}).title || '' })).filter(c => c.id);
-            const hit = found.find(c => has(c.title, name) && OFFICIAL.test(c.title));
-            if (hit) return hit;
-            const same = found.filter(c => sameName(c.title, name));
-            if (same.length) {
-                const info = await fetchJson(`${API}/channels?part=snippet,statistics&id=${same.map(c => c.id).join(',')}&key=${KEY}`);
-                const ok = (info.items || []).find(c => {
-                    const sn = c.snippet || {}, st = c.statistics || {};
-                    const german = /^(DE|AT|CH)$/.test(sn.country || '') || /^de/i.test(sn.defaultLanguage || '');
-                    return german && Number(st.subscriberCount || 0) >= 50000;
-                });
-                if (ok) return { id: ok.id, title: (ok.snippet || {}).title || same[0].title };
+            for (const i of d.items || []) {
+                const c = { id: i.id && i.id.channelId, title: (i.snippet || {}).channelTitle || (i.snippet || {}).title || '' };
+                if (!c.id || cands.has(c.id)) continue;
+                if (has(c.title, name) && OFFICIAL.test(c.title)) cands.set(c.id, { ...c, kind: 'official' });
+                else if (sameName(c.title, name)) cands.set(c.id, { ...c, kind: 'same' });
             }
         }
-        return null;
+        if (!cands.size) return null;
+        const info = await fetchJson(`${API}/channels?part=snippet,statistics&id=${[...cands.keys()].join(',')}&key=${KEY}`);
+        const ok = (info.items || []).map(c => {
+            const sn = c.snippet || {}, st = c.statistics || {}, k = cands.get(c.id) || {};
+            const german = /^(DE|AT|CH)$/.test(sn.country || '') || /^de/i.test(sn.defaultLanguage || '');
+            const subs = Number(st.subscriberCount || 0);
+            // a name like "Peppa-Wutz-Deutsch" alone proves nothing (13 Dec 2026: a channel of that name with one
+            // upload was picked over the real one): an official-sounding channel also needs 10,000 subscribers or
+            // 100 uploads, a channel named just like the series 50,000 subscribers and a German listing; the
+            // biggest qualifying channel wins
+            const vids = Number(st.videoCount || 0);
+            const good = k.kind === 'official' ? (subs >= 10000 || vids >= 100) : (subs >= 50000 && german);
+            return good ? { id: c.id, title: sn.title || k.title, subs } : null;
+        }).filter(Boolean).sort((a, b) => b.subs - a.subs);
+        return ok.length ? { id: ok[0].id, title: ok[0].title } : null;
     });
 }
 
