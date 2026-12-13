@@ -67,7 +67,7 @@ async function media(itemId) {
         const item = await getJson(`${API}/page-gateway/pages/ard/item/${encodeURIComponent(itemId)}?embedded=true&mcV6=true`);
         const player = (item.widgets || []).find(w => /^player/.test(w.type || ''));
         const embedded = player && player.mediaCollection && player.mediaCollection.embedded;
-        if (!embedded) return [];
+        if (!embedded || require('./geo.js').ardBlocked(player, embedded)) return [];   // only what plays in the viewer's country
         let list = [].concat(...(embedded.streams || []).map(s => s.media || []));
         const standard = list.filter(m => !(m.audios || []).some(a => a.kind === 'audio-description' || a.kind === 'speech-optimized'));
         if (standard.length) list = standard;

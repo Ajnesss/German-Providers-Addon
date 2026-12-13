@@ -1,7 +1,7 @@
 // Plex source: strict id match, no DRM, German audio only; token added only on the server, never in links
 const path=require('path'),fs=require('fs'),crypto=require('crypto');const D=path.resolve(process.argv[2]);const ok=(c,m)=>{console.log((c?'PASS ':'FAIL ')+m);if(!c)process.exitCode=1};
 const STATE=fs.mkdtempSync('/tmp/ps-');fs.writeFileSync(path.join(STATE,'plex.json'),JSON.stringify({clientId:'gpa-x',token:'SECRET-TOKEN',linkedAt:Date.now()}));
-Object.assign(process.env,{TMDB_API_KEY:'k',WARP:'0',PREFETCH:'0',VERIFY:'0',SOFT_MS:'0',STATE_DIR:STATE,STREAM_SECRET:'s'});
+Object.assign(process.env,{TMDB_API_KEY:'k',WARP:'0',PREFETCH:'0',VERIFY:'0',SOFT_MS:'0',STATE_DIR:STATE,STREAM_SECRET:'s',VIEWER_COUNTRY:'DE'});   // Plex only for a viewer in Germany (geo.js, 13 Dec 2026)
 const rf=fetch;const upstream=[];
 const meta=(id,guids,media)=>({MediaContainer:{Metadata:[{ratingKey:id,title:'Leon muss sterben',year:2017,Guid:guids,Media:media}]}});
 const hlsDe=[{protocol:'dash',drm:true,Part:[{key:'/library/parts/x-dash.mpd'}]},{protocol:'hls',drm:false,height:1080,Part:[{key:'/library/parts/good-hls.m3u8',Stream:[{streamType:1},{streamType:2,languageCode:'de',language:'German'}]}]}];

@@ -60,7 +60,9 @@ function toStreams(hit, title) {
 }
 // ORF marks the files it may show abroad ("cms-worldwide"): those play from Germany too, the rest is Austria-only
 const geoOk = h => !/^ORF$/i.test(h.channel || '') || /worldwide/i.test(h.url_video_hd || h.url_video || '');
-const usable = h => h && (h.url_video_hd || h.url_video) && (!SKIP_CHANNELS.test(h.channel || '') || geoOk(h)) && geoOk(h) && !NOT_MAIN.test(h.title || '');
+// a file the broadcaster serves only inside Germany (".../de/...", "geo" in the address) is not offered (geo.js)
+const notGeo = h => { const g = require('./geo.js'); return !g.urlGeoBlocked(h.url_video_hd || h.url_video || ''); };
+const usable = h => h && (h.url_video_hd || h.url_video) && (!SKIP_CHANNELS.test(h.channel || '') || geoOk(h)) && geoOk(h) && notGeo(h) && !NOT_MAIN.test(h.title || '');
 
 async function tmdb(path) {
     return getJson(`https://api.themoviedb.org/3/${path}${path.includes('?') ? '&' : '?'}api_key=${globalThis.TMDB_API_KEY}`);

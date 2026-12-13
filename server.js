@@ -19,7 +19,7 @@ const fs = require('fs');
 const path = require('path');
 
 // ---------- settings (environment variables) ----------
-const VERSION = '1.26.10';
+const VERSION = '1.26.11';
 const PORT = Number(process.env.PORT) || 7000;
 let TMDB_API_KEY = (process.env.TMDB_API_KEY || '').trim();
 // a copy on another server (e.g. Oracle) can get the key from the main one (Render) with the relay password
@@ -58,6 +58,10 @@ const CACHE_MIN = Number(process.env.CACHE_MINUTES) || 1440;      // reuse resul
 const SOFT_MS = process.env.SOFT_MS === undefined ? 6000 : Number(process.env.SOFT_MS);   // answer once German streams are in after this, don't wait for slow sites
 const ONLY = (process.env.PROVIDERS || '').split(',').map(s => s.trim()).filter(Boolean);   // e.g. "serienstream,aniworld,ard"
 const SKIP = (process.env.SKIP_PROVIDERS || '').split(',').map(s => s.trim()).filter(Boolean);
+// geographical access: services that only give their German offering to viewers in Germany are switched off for a
+// viewer elsewhere (geo.js); the Frankfurt server never stands in for the viewer's country
+const geo = require('./geo.js');
+for (const id of geo.disabled()) if (!SKIP.includes(id)) SKIP.push(id);
 const AUTO_UPDATE = process.env.AUTO_UPDATE !== '0';               // pull the latest provider files from his repo
 const UPDATE_URL = process.env.UPDATE_URL || 'https://invalidpandaa.github.io/nuvio-german-providers/';
 const UPDATE_HOURS = Number(process.env.UPDATE_HOURS) || 12;
@@ -83,6 +87,7 @@ let pluginVersion = '?';
 const Module = require('module');
 function loadPlugin(file) {
     let code = fs.readFileSync(file, 'utf8');
+    code = geo.patch(code);                 // ARD/arte: only videos available in the viewer's country
     if (process.env.ALLOW_DOOD !== '0') {
         code = code.replace(/var BLOCKED = \[[^\]]*\];/, 'var BLOCKED = [];');
         // send Dood links to the plugin's own Dood extractor (player page /e/ with the video link), not the generic sniffer
@@ -253,7 +258,7 @@ globalThis.__gpaNumbering = numberingStore;
 require('./numbering-walk.js').installSpecialFinder((a, b, show) => sameSpecialTitle(a, b, show));
 function runProvider(p, tmdbId, type, season, episode, hint) {
     if (p.pausedUntil > Date.now()) return Promise.resolve([]);
-    const call = () => p.mod.getStreams(tmdbId, type, season, episode);
+    const call = () => Promise.resolve(p.mod.getStreams(tmdbId, type, season, episode)).then(list => geo.filterStreams(p.id, list));
     const job = p.lock.then(() => withLimit(Promise.resolve().then(() => hint ? numberingStore.run(hint, call) : call()), PROVIDER_LIMIT_MS, p.id));
     p.lock = job.catch(() => {});
     job.then(() => { p.fails = 0; }, err => {
@@ -450,8 +455,10 @@ async function showMeta(pType, tmdbId) {
     } catch (e) { return { title: '', year: '' }; }
 }
 
-// always through the Frankfurt server, even when the host would allow direct play (Germany-only broadcasters)
-const FORCE_THROUGH = ['ardsoap', 'mediathek', 'wedotv', 'dailyme', 'netzkino', 'plex'];
+// always through the Frankfurt server. Until 13 Dec 2026 this held the Germany-only sources so that they played abroad;
+// that is no longer done: for a viewer outside Germany nothing is passed through for its country (see geo.js). Only a
+// viewer in Germany keeps it (Plex needs the server to add the account token).
+const FORCE_THROUGH = geo.IN_GERMANY ? ['ardsoap', 'mediathek', 'wedotv', 'dailyme', 'netzkino', 'plex'] : [];
 function releaseName(meta, ctx, quality, s, key, lang, site, host) {
     const clean = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ß/g, 'ss').replace(/[^A-Za-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '');
     const qtext = `${quality} ${s.name || ''} ${s.title || ''}`;
@@ -611,6 +618,7 @@ function monitor() {
     return {
         version: VERSION, upSince: new Date(Date.now() - process.uptime() * 1000).toISOString(),
         youtubeCheck,
+        geo: geo.status(),
         server: { memoryMB: Math.round(mem.rss / 1048576), heapMB: Math.round(mem.heapUsed / 1048576), systemFreeMB: Math.round(os.freemem() / 1048576), load: os.loadavg().map(x => +x.toFixed(2)), cpus: os.cpus().length, disk },
         warp: net.warpOn(), relay: (() => { const u = passthrough.usage(); return { usedMBSinceStart: u.usedMB, capGB: u.capGB, backoff: u.backoff }; })(),
         streamChecks: verifyStats, rightContent: identity.summary(), streamHealth: (() => { const h = health.summary(); return { tracked: h.tracked, working: h.working, failing: h.failingNow, hidden: h.hiddenNow.length }; })(),

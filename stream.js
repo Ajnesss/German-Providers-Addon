@@ -10,7 +10,9 @@ const net = require('./net.js');
 const MODE = (process.env.STREAM_PROXY || 'auto').toLowerCase();      // auto | all | off
 // official broadcasters (public HLS, not tied to an IP) always play directly; set STREAM_PROXY=hosts to only pass
 // through the hosts in STREAM_PROXY_HOSTS, or =all / =off
-const DIRECT_PROVIDERS = (process.env.DIRECT_PROVIDERS || 'ard,arte,plutotv,dmax,tele5,tlc,southpark,netzkino')
+// broadcasters and open catalogues play straight from their own servers to the TV (13 Dec 2026: ardsoap, mediathek and
+// dailyme added, so nothing of theirs goes through the Frankfurt server)
+const DIRECT_PROVIDERS = (process.env.DIRECT_PROVIDERS || 'ard,ardsoap,mediathek,arte,dailyme,plutotv,dmax,tele5,tlc,southpark,netzkino')
     .split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
 const HOSTS = (process.env.STREAM_PROXY_HOSTS || 'voe,vidmoly,filemoon,streamwish,byse,bysezejataos,derricknationtop,cloudwindow-route')
     .split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
