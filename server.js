@@ -19,7 +19,7 @@ const fs = require('fs');
 const path = require('path');
 
 // ---------- settings (environment variables) ----------
-const VERSION = '1.26.5';
+const VERSION = '1.26.6';
 const PORT = Number(process.env.PORT) || 7000;
 let TMDB_API_KEY = (process.env.TMDB_API_KEY || '').trim();
 // a copy on another server (e.g. Oracle) can get the key from the main one (Render) with the relay password
@@ -120,6 +120,11 @@ function loadPlugin(file) {
         code += require('./numbering-walk.js').PATCH;
     if (process.env.AW_FILMS !== '0' && code.includes('var BASE = "https://aniworld.to"') && /^function findMovie\(/m.test(code))
         code += require('./aniworld-films.js').PATCH;
+    // HDFilme: its video source meinecloud.click became devideosrc.co (hdfilme-v2.js)
+    if (process.env.HDF_V2 !== '0' && require('./hdfilme-v2.js').needed(code)) {
+        code = require('./hdfilme-v2.js').apply(code);
+        code += `\n;try { module.exports.__gpaHdfilmeV2 = true; } catch (e) {}\n`;
+    }
     // SerienStream/AniWorld: no requests for buttons whose answer would be thrown away (request-savers.js)
     if (process.env.SAVERS !== '0') code = require('./request-savers.js').apply(code);
     // AniWorld's new site (Dec 2026): new addresses, search page and video-host buttons (aniworld-v2.js)
@@ -154,7 +159,10 @@ function loadFrom(dir) {
             // Netzkino: its old API is gone; the current one (with IMDb ids) is used instead
             if (s.id === 'netzkino' && process.env.NETZKINO_V2 !== '0') mod = require('./netzkino-v2.js');
             if (typeof mod.getStreams !== 'function') throw new Error('no getStreams');
-            list.push({ id: s.id, name: s.name, types: s.supportedTypes || [], mod, lock: Promise.resolve() });
+            let types = s.supportedTypes || [];
+            // HDFilme's new source (DeVideoSRC) also has series episodes, looked up by IMDb id like its films
+            if (s.id === 'hdfilme' && mod.__gpaHdfilmeV2 && !types.includes('tv')) types = types.concat('tv');
+            list.push({ id: s.id, name: s.name, types, mod, lock: Promise.resolve() });
         } catch (e) {
             log(`provider ${s.id} failed to load: ${e.message}`);
         }
